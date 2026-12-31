@@ -1,0 +1,572 @@
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  Car,
+  MessageSquare,
+  ListChecks,
+  Scale,
+  Calculator,
+  ClipboardCheck,
+  KeyRound,
+  LogOut,
+  ExternalLink,
+} from 'lucide-react';
+import {
+  auth,
+  getStandaloneUrl,
+  isEmbeddedIframe,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
+import { clearAccessToken, resolveGoogleClientId } from './services/googleAuth';
+import {
+  addChatMessageDoc,
+  clearChatMessagesDocs,
+  DEFAULT_PROFILE,
+  deleteVehicleDoc,
+  saveInspectionDoc,
+  saveNegotiationDoc,
+  saveProfileDoc,
+  saveVehicleDoc,
+  subscribeUserWorkspace,
+} from './services/store';
+import { api } from './services/api';
+import { SAMPLE_LISTINGS } from '../lib/negotiation';
+import ConciergeView from './components/ConciergeView';
+import ShortlistView from './components/ShortlistView';
+import NegotiationArenaView from './components/NegotiationArenaView';
+import TcoLabView from './components/TcoLabView';
+import InspectionView from './components/InspectionView';
+import SettingsModal from './components/SettingsModal';
+import GoogleAuthorizeButton from './components/GoogleAuthorizeButton';
+
+const TABS = [
+  { id: 'concierge', label: 'AI Concierge', icon: MessageSquare },
+  { id: 'shortlist', label: 'Shortlist & URL', icon: ListChecks },
+  { id: 'negotiation', label: 'Negotiation Arena', icon: Scale },
+  { id: 'tco', label: 'TCO & Financing', icon: Calculator },
+  { id: 'inspection', label: 'Inspection', icon: ClipboardCheck },
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('concierge');
+  const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [showOpenInBrowser, setShowOpenInBrowser] = useState(isEmbeddedIframe());
+
+  const [profile, setProfile] = useState(DEFAULT_PROFILE);
+  const [vehicles, setVehicles] = useState([]);
+  const [negotiations, setNegotiations] = useState([]);
+  const [inspections, setInspections] = useState({});
+  const [chatMessages, setChatMessages] = useState([]);
+  const [comparison, setComparison] = useState(null);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [runtimeConfig, setRuntimeConfig] = useState({
+    geminiApiKey: '',
+    geminiModel: 'gemini-2.5-flash',
+    googleClientId: resolveGoogleClientId(),
+    twilioSid: '',
+    twilioToken: '',
+    twilioFrom: '',
+  });
+
+  // Subscribe to Firestore ONLY while authenticated (never fires unauthenticated reads)
+  useEffect(() => {
+    let unsubWorkspace = null;
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      unsubWorkspace?.();
+      unsubWorkspace = null;
+      setUser(currentUser);
+      setAuthReady(true);
+
+      if (!currentUser) {
+        clearAccessToken();
+        setProfile(DEFAULT_PROFILE);
+        setVehicles([]);
+        setNegotiations([]);
+        setInspections({});
+        setChatMessages([]);
+        setComparison(null);
+        return;
+      }
+
+      unsubWorkspace = subscribeUserWorkspace(currentUser.uid, {
+        onProfile: setProfile,
+        onVehicles: setVehicles,
+        onNegotiations: setNegotiations,
+        onInspections: setInspections,
+        onChatMessages: setChatMessages,
+      });
+    });
+
+    return () => {
+      unsubWorkspace?.();
+      unsubAuth();
+    };
+  }, []);
+
+  // Recompute comparison matrix whenever shortlist or buyer profile updates
+  useEffect(() => {
+    if (!vehicles.length) {
+      setComparison(null);
+      return;
+    }
+    let active = true;
+    api
+      .compare({ vehicles, profile })
+      .then((res) => {
+        if (active) setComparison(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [vehicles, profile]);
+
+  async function ensureSignedIn() {
+    if (auth.currentUser) return auth.currentUser;
+    setAuthError('');
+    try {
+      const signedIn = await signInWithGoogle();
+      return signedIn;
+    } catch (err) {
+      const code = err?.code || '';
+      if (
+        [
+          'auth/popup-blocked',
+          'auth/popup-closed-by-user',
+          'auth/cancelled-popup-request',
+          'auth/unauthorized-domain',
+        ].includes(code)
+      ) {
+        setShowOpenInBrowser(true);
+      }
+      setAuthError(err?.message || 'Sign-in could not complete.');
+      throw err;
+    }
+  }
+
+  async function handleSaveProfile(updates) {
+    const u = await ensureSignedIn();
+    if (!u) return null;
+    return await saveProfileDoc(u.uid, { ...profile, ...updates });
+  }
+
+  async function handleAddVehicle(rawListing) {
+    const u = await ensureSignedIn();
+    if (!u) return null;
+    let nhtsa_data = {};
+    let recallCount = 0;
+    if (rawListing.vin) {
+      nhtsa_data = await api.checkNhtsa({
+        vin: rawListing.vin,
+        make: rawListing.make,
+        model: rawListing.model,
+        year: rawListing.year,
+      });
+      recallCount = nhtsa_data?.recalls?.count || 0;
+    }
+    const analysis = await api.analyzeListing({
+      ...rawListing,
+      tax_rate: profile.tax_rate ?? 0.0825,
+      recall_count: recallCount,
+    });
+    return await saveVehicleDoc(u.uid, {
+      ...rawListing,
+      fair_value_low: analysis.fair_value_low,
+      fair_value_high: analysis.fair_value_high,
+      estimated_otd: analysis.otd_breakdown.estimated_otd,
+      deal_score: analysis.deal_score,
+      verdict: analysis.verdict,
+      red_flags: analysis.red_flags,
+      nhtsa_data,
+    });
+  }
+
+  async function handleLoadSamples() {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    for (const sample of SAMPLE_LISTINGS) {
+      const analysis = await api.analyzeListing({
+        ...sample,
+        tax_rate: profile.tax_rate ?? 0.0825,
+      });
+      await saveVehicleDoc(u.uid, {
+        ...sample,
+        fair_value_low: analysis.fair_value_low,
+        fair_value_high: analysis.fair_value_high,
+        estimated_otd: analysis.otd_breakdown.estimated_otd,
+        deal_score: analysis.deal_score,
+        verdict: analysis.verdict,
+        red_flags: analysis.red_flags,
+      });
+    }
+  }
+
+  async function handleRefreshVehicleNhtsa(vehicle) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    const nhtsa_data = await api.checkNhtsa({
+      vin: vehicle.vin || '',
+      make: vehicle.make,
+      model: vehicle.model,
+      year: vehicle.year,
+    });
+    const recallCount = nhtsa_data?.recalls?.count || 0;
+    const analysis = await api.analyzeListing({
+      ...vehicle,
+      tax_rate: profile.tax_rate ?? 0.0825,
+      recall_count: recallCount,
+    });
+    await saveVehicleDoc(u.uid, {
+      ...vehicle,
+      deal_score: analysis.deal_score,
+      verdict: analysis.verdict,
+      red_flags: analysis.red_flags,
+      nhtsa_data,
+    });
+  }
+
+  async function handleDeleteVehicle(vehicleId) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    await deleteVehicleDoc(vehicleId);
+  }
+
+  async function handleRunAutonomous({ maxRounds, aggression }) {
+    const u = await ensureSignedIn();
+    if (!u) return null;
+    const repairCredits = {};
+    Object.values(inspections).forEach((insp) => {
+      repairCredits[insp.vehicle_id] = Number(insp.estimated_repair_credit || 0);
+    });
+    const res = await api.runAutonomous({
+      vehicles,
+      tax_rate: profile.tax_rate ?? 0.0825,
+      max_rounds: maxRounds,
+      aggression,
+      repair_credits: repairCredits,
+    });
+    for (const neg of res.negotiations || []) {
+      const existing = negotiations.find((n) => n.vehicle_id === neg.vehicle_id);
+      await saveNegotiationDoc(u.uid, {
+        ...neg,
+        id: existing?.id,
+        outreach_log: existing?.outreach_log || [],
+      });
+    }
+    return res;
+  }
+
+  async function handleInitCopilotPlan(vehicle, aggression) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    const others = vehicles.filter((v) => v.id !== vehicle.id);
+    const repairCredit = Number(inspections[vehicle.id]?.estimated_repair_credit || 0);
+    const plan = await api.createPlan({
+      vehicle,
+      competing_vehicles: others,
+      tax_rate: profile.tax_rate ?? 0.0825,
+      repair_credit: repairCredit,
+      aggression,
+    });
+    const existing = negotiations.find((n) => n.vehicle_id === vehicle.id);
+    await saveNegotiationDoc(u.uid, {
+      id: existing?.id,
+      vehicle_id: vehicle.id,
+      vehicle_label: plan.vehicle_label,
+      dealer_name: plan.dealer_name,
+      dealer_email: plan.dealer_email,
+      dealer_phone: plan.dealer_phone,
+      status: 'active',
+      mode: 'copilot',
+      initial_otd: plan.initial_otd,
+      current_dealer_otd: plan.initial_otd,
+      target_otd: plan.target_otd,
+      walk_away_otd: plan.walk_away_otd,
+      dealer_reserve_otd: plan.dealer_reserve_otd,
+      rounds_completed: 0,
+      savings_achieved: 0,
+      strategy_summary: plan.strategy_summary,
+      leverage_points: plan.leverage_points,
+      outreach_log: existing?.outreach_log || [],
+      messages: [
+        {
+          round: 1,
+          sender: 'agent',
+          action: 'opening_anchor',
+          offer_otd: plan.opening_otd,
+          rationale: plan.strategy_summary,
+          content: plan.opening_message,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    });
+  }
+
+  async function handleSubmitDealerReply(thread, dealerMessage) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    const vehicle = vehicles.find((v) => v.id === thread.vehicle_id) || {
+      id: thread.vehicle_id,
+      year: 2022,
+      make: '',
+      model: thread.vehicle_label,
+    };
+    const competingQuotes = negotiations
+      .filter((n) => n.vehicle_id !== thread.vehicle_id)
+      .map((n) => ({
+        vehicle_id: n.vehicle_id,
+        dealer_name: n.dealer_name,
+        current_dealer_otd: n.current_dealer_otd,
+      }));
+    const evalRes = await api.replyCopilot({
+      negotiation: thread,
+      vehicle,
+      dealer_message: dealerMessage,
+      competing_quotes: competingQuotes,
+    });
+    const nextMessages = [
+      ...(thread.messages || []),
+      {
+        round: evalRes.round,
+        sender: 'dealer',
+        action: 'dealer_quote',
+        offer_otd: evalRes.parsed_dealer_otd,
+        content: dealerMessage,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        round: evalRes.round,
+        sender: 'agent',
+        action: evalRes.decision,
+        offer_otd: evalRes.recommended_offer_otd,
+        tactics_detected: evalRes.tactics_detected,
+        rationale: evalRes.rationale,
+        content: evalRes.buyer_reply,
+        timestamp: new Date().toISOString(),
+      },
+    ];
+    await saveNegotiationDoc(u.uid, {
+      ...thread,
+      current_dealer_otd: evalRes.parsed_dealer_otd,
+      rounds_completed: evalRes.round,
+      status: evalRes.status,
+      savings_achieved: Math.max(0, thread.initial_otd - evalRes.parsed_dealer_otd),
+      messages: nextMessages,
+    });
+  }
+
+  async function handleRecordOutreach(thread, entry) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    await saveNegotiationDoc(u.uid, {
+      ...thread,
+      outreach_log: [...(thread.outreach_log || []), entry],
+    });
+  }
+
+  async function handleSaveInspection(inspectionPayload) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    await saveInspectionDoc(u.uid, inspectionPayload);
+  }
+
+  async function handleSendChat(text) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    await addChatMessageDoc(u.uid, { role: 'user', content: text, tool_calls: [] });
+    const res = await api.sendChat({
+      message: text,
+      history: chatMessages.slice(-10),
+      profile,
+      vehicles,
+      gemini_api_key: runtimeConfig.geminiApiKey,
+      gemini_model: runtimeConfig.geminiModel,
+    });
+    if (res.negotiations?.length) {
+      for (const neg of res.negotiations) {
+        const existing = negotiations.find((n) => n.vehicle_id === neg.vehicle_id);
+        await saveNegotiationDoc(u.uid, {
+          ...neg,
+          id: existing?.id,
+          outreach_log: existing?.outreach_log || [],
+        });
+      }
+    }
+    await addChatMessageDoc(u.uid, {
+      role: 'assistant',
+      content: res.content,
+      tool_calls: res.tool_calls || [],
+    });
+  }
+
+  async function handleClearChat() {
+    if (!user) return;
+    await clearChatMessagesDocs(user.uid);
+  }
+
+  const standaloneUrl = useMemo(() => getStandaloneUrl(), []);
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <Car size={17} />
+            </span>
+            <div>
+              <p className="brand-title">AutoScout AI</p>
+              <span className="brand-sub">Used-Car Concierge &amp; Negotiation Agent</span>
+            </div>
+          </div>
+
+          <nav className="nav-tabs" aria-label="Workspace views">
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const badge =
+                tab.id === 'shortlist'
+                  ? vehicles.length
+                  : tab.id === 'negotiation' && negotiations.length > 0
+                  ? negotiations.length
+                  : null;
+              return (
+                <button
+                  key={tab.id}
+                  id={`tab-${tab.id}`}
+                  className={`nav-tab ${activeTab === tab.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    window.scrollTo({ top: 0 });
+                  }}
+                >
+                  <Icon size={15} />
+                  <span>{tab.label}</span>
+                  {badge !== null && <span className="tab-count">{badge}</span>}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="topbar-actions">
+            <button
+              id="btn-settings"
+              className="status-btn"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <span className={`status-dot ${runtimeConfig.geminiApiKey ? 'connected' : ''}`} />
+              <KeyRound size={14} />
+              <span>AI &amp; Outreach</span>
+            </button>
+
+            {authReady &&
+              (user ? (
+                <button
+                  id="btn-sign-out"
+                  className="status-btn"
+                  title={`Signed in as ${user.email}`}
+                  onClick={signOutUser}
+                >
+                  <span className="status-dot connected" />
+                  <span>{user.displayName?.split(' ')[0] || user.email}</span>
+                  <LogOut size={13} />
+                </button>
+              ) : (
+                <GoogleAuthorizeButton
+                  id="btn-sign-in-google"
+                  label="Sign in with Google"
+                  onClick={() => ensureSignedIn().catch(() => {})}
+                />
+              ))}
+          </div>
+        </div>
+      </header>
+
+      <main className="main-content">
+        {(authError || showOpenInBrowser) && !user && (
+          <div role="alert" className="alert-banner info">
+            <span>
+              {authError
+                ? `Sign-in notice: ${authError}`
+                : 'Sign in with Google to save your shortlist, inspection credits, and dealer negotiation threads across devices.'}
+            </span>
+            <a
+              href={standaloneUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-secondary btn-sm"
+            >
+              <ExternalLink size={13} /> Open in Browser to Sign In
+            </a>
+          </div>
+        )}
+
+        {activeTab === 'concierge' && (
+          <ConciergeView
+            user={user}
+            profile={profile}
+            vehicles={vehicles}
+            messages={chatMessages}
+            runtimeConfig={runtimeConfig}
+            onSaveProfile={handleSaveProfile}
+            onSendChat={handleSendChat}
+            onClearChat={handleClearChat}
+            onNavigate={(tab) => {
+              setActiveTab(tab);
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+
+        {activeTab === 'shortlist' && (
+          <ShortlistView
+            vehicles={vehicles}
+            comparison={comparison}
+            profile={profile}
+            onAddVehicle={handleAddVehicle}
+            onDeleteVehicle={handleDeleteVehicle}
+            onRefreshNhtsa={handleRefreshVehicleNhtsa}
+            onLoadSamples={handleLoadSamples}
+            onOpenNegotiation={() => {
+              setActiveTab('negotiation');
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+
+        {activeTab === 'negotiation' && (
+          <NegotiationArenaView
+            vehicles={vehicles}
+            negotiations={negotiations}
+            runtimeConfig={runtimeConfig}
+            onRunAutonomous={handleRunAutonomous}
+            onInitCopilotPlan={handleInitCopilotPlan}
+            onSubmitDealerReply={handleSubmitDealerReply}
+            onRecordOutreach={handleRecordOutreach}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+
+        {activeTab === 'tco' && <TcoLabView vehicles={vehicles} profile={profile} />}
+
+        {activeTab === 'inspection' && (
+          <InspectionView
+            vehicles={vehicles}
+            inspections={inspections}
+            onSaveInspection={handleSaveInspection}
+          />
+        )}
+      </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        runtimeConfig={runtimeConfig}
+        onSave={setRuntimeConfig}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </div>
+  );
+}

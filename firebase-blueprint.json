@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "BuyerProfile": {
+      "title": "Buyer Profile",
+      "description": "Personal car-buying criteria and financial assumptions owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "budget_max": { "type": "number", "description": "Maximum target vehicle price in USD" },
+        "max_mileage": { "type": "number", "description": "Maximum preferred odometer mileage" },
+        "body_styles": { "type": "array", "description": "Preferred vehicle body styles" },
+        "fuel_types": { "type": "array", "description": "Preferred powertrain types" },
+        "priorities": { "type": "array", "description": "Ranked buyer priorities" },
+        "annual_miles": { "type": "number", "description": "Estimated annual driving miles" },
+        "down_payment": { "type": "number", "description": "Planned down payment in USD" },
+        "tax_rate": { "type": "number", "description": "Local sales tax decimal rate" },
+        "location": { "type": "string", "description": "Buyer city/state", "maxLength": 120 },
+        "updatedAt": { "type": "string", "description": "ISO-8601 timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "budget_max", "annual_miles", "down_payment", "tax_rate"]
+    },
+    "VehicleListing": {
+      "title": "Shortlisted Vehicle Listing",
+      "description": "Used car listing analyzed for fair market value, red flags, OTD cost, and NHTSA safety.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "vin": { "type": "string", "description": "17-character VIN if available", "maxLength": 32 },
+        "year": { "type": "number", "description": "Model year" },
+        "make": { "type": "string", "description": "Vehicle manufacturer", "maxLength": 60 },
+        "model": { "type": "string", "description": "Vehicle model name", "maxLength": 80 },
+        "trim": { "type": "string", "description": "Vehicle trim level", "maxLength": 80 },
+        "asking_price": { "type": "number", "description": "Listed asking price in USD" },
+        "mileage": { "type": "number", "description": "Odometer mileage" },
+        "title_status": { "type": "string", "description": "Title status (clean, salvage, rebuilt, lemon)", "maxLength": 32 },
+        "accidents": { "type": "number", "description": "Reported accident count" },
+        "owners": { "type": "number", "description": "Prior owner count" },
+        "seller_type": { "type": "string", "description": "dealer or private", "maxLength": 24 },
+        "dealer_name": { "type": "string", "description": "Dealership or seller name", "maxLength": 120 },
+        "dealer_email": { "type": "string", "description": "Seller contact email for Gmail outreach", "maxLength": 160 },
+        "dealer_phone": { "type": "string", "description": "Seller contact phone for SMS outreach", "maxLength": 40 },
+        "location": { "type": "string", "description": "Listing location", "maxLength": 120 },
+        "days_on_lot": { "type": "number", "description": "Days listed on dealer lot" },
+        "doc_fee": { "type": "number", "description": "Dealer documentation fee in USD" },
+        "addons_fee": { "type": "number", "description": "Dealer add-on/prep fees in USD" },
+        "listing_url": { "type": "string", "description": "Original listing URL if scraped", "maxLength": 500 },
+        "listing_text": { "type": "string", "description": "Listing notes or description", "maxLength": 4000 },
+        "fair_value_low": { "type": "number", "description": "Estimated fair market low in USD" },
+        "fair_value_high": { "type": "number", "description": "Estimated fair market high in USD" },
+        "estimated_otd": { "type": "number", "description": "Estimated Out-The-Door total in USD" },
+        "deal_score": { "type": "number", "description": "Deal quality score 0-100" },
+        "verdict": { "type": "string", "description": "Summary deal verdict", "maxLength": 120 },
+        "red_flags": { "type": "array", "description": "Detected listing red flags" },
+        "nhtsa_data": { "type": "object", "description": "Cached live NHTSA VIN/recall/complaint response" },
+        "createdAt": { "type": "string", "description": "ISO-8601 creation timestamp", "maxLength": 64 },
+        "updatedAt": { "type": "string", "description": "ISO-8601 update timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "year", "make", "model", "asking_price", "mileage", "deal_score"]
+    },
+    "NegotiationThread": {
+      "title": "Negotiation Thread",
+      "description": "Autonomous or live-copilot multi-round negotiation thread with a dealer, including outreach logs.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "vehicle_id": { "type": "string", "description": "Associated vehicle listing ID", "maxLength": 128 },
+        "vehicle_label": { "type": "string", "description": "Human-readable vehicle label", "maxLength": 160 },
+        "dealer_name": { "type": "string", "description": "Dealership name", "maxLength": 120 },
+        "dealer_email": { "type": "string", "description": "Dealer email address", "maxLength": 160 },
+        "dealer_phone": { "type": "string", "description": "Dealer SMS phone number", "maxLength": 40 },
+        "status": { "type": "string", "description": "drafting, active, countered, accepted, or walked_away", "maxLength": 32 },
+        "mode": { "type": "string", "description": "copilot or autonomous_sim", "maxLength": 32 },
+        "initial_otd": { "type": "number", "description": "Initial OTD quote in USD" },
+        "current_dealer_otd": { "type": "number", "description": "Current dealer OTD offer in USD" },
+        "target_otd": { "type": "number", "description": "Buyer target OTD price in USD" },
+        "walk_away_otd": { "type": "number", "description": "Buyer walk-away ceiling in USD" },
+        "dealer_reserve_otd": { "type": "number", "description": "Simulated dealer floor in USD" },
+        "rounds_completed": { "type": "number", "description": "Number of negotiation rounds completed" },
+        "savings_achieved": { "type": "number", "description": "Total OTD savings achieved in USD" },
+        "strategy_summary": { "type": "string", "description": "Negotiation strategy summary", "maxLength": 500 },
+        "leverage_points": { "type": "array", "description": "Active leverage points" },
+        "messages": { "type": "array", "description": "Round-by-round negotiation messages" },
+        "outreach_log": { "type": "array", "description": "Real Gmail draft/sent and SMS outreach audit log" },
+        "updatedAt": { "type": "string", "description": "ISO-8601 update timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "vehicle_id", "dealer_name", "status", "initial_otd", "current_dealer_otd", "target_otd", "walk_away_otd"]
+    },
+    "VehicleInspection": {
+      "title": "Pre-Purchase Inspection",
+      "description": "Powertrain-aware inspection checklist and calculated repair credit for a shortlisted vehicle.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "vehicle_id": { "type": "string", "description": "Associated vehicle listing ID", "maxLength": 128 },
+        "vehicle_label": { "type": "string", "description": "Vehicle label", "maxLength": 160 },
+        "checklist": { "type": "array", "description": "Checklist items with checked and issue_found flags" },
+        "notes": { "type": "string", "description": "Inspector notes", "maxLength": 3000 },
+        "estimated_repair_credit": { "type": "number", "description": "Summed repair credit in USD" },
+        "updatedAt": { "type": "string", "description": "ISO-8601 update timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "vehicle_id", "checklist", "estimated_repair_credit"]
+    },
+    "ChatMessage": {
+      "title": "Concierge Chat Message",
+      "description": "User or AI Concierge message with tool-execution trace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "role": { "type": "string", "description": "user or assistant", "maxLength": 20 },
+        "content": { "type": "string", "description": "Message text content", "maxLength": 12000 },
+        "tool_calls": { "type": "array", "description": "Executed tool call summaries" },
+        "createdAt": { "type": "string", "description": "ISO-8601 creation timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "role", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{profileId}": {
+      "schema": "BuyerProfile",
+      "description": "Per-user buyer preference profile keyed by user UID."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": "VehicleListing",
+      "description": "Per-user shortlisted used car listings and analysis."
+    },
+    "/negotiations/{negotiationId}": {
+      "schema": "NegotiationThread",
+      "description": "Per-user autonomous and live dealer negotiation threads."
+    },
+    "/inspections/{inspectionId}": {
+      "schema": "VehicleInspection",
+      "description": "Per-user pre-purchase inspection checklists and repair credits."
+    },
+    "/chatMessages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Per-user AI Concierge chat history and tool traces."
+    }
+  }
+}
