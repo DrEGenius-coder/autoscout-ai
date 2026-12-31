@@ -1,6 +1,7 @@
 /** Client-side Google Identity Services (GSI) OAuth 2.0 token manager for Gmail outreach. */
 
 export const SCOPES = [
+  'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/gmail.send',
 ];
@@ -178,7 +179,17 @@ export async function fetchWorkspaceApi(url, init = {}, { interactive = true } =
   const res = await fetch(url, { ...init, headers });
   if (res.status === 401) {
     clearAccessToken();
-    throw new Error('401 Unauthorized: Gmail session expired. Please authorize again.');
+    throw new Error('401 Unauthorized: Gmail session expired. Tap Connect Gmail to sign in again.');
+  }
+  if (res.status === 403) {
+    const errText = await res.text();
+    if (/insufficient|scope|permission/i.test(errText)) {
+      clearAccessToken();
+      throw new Error(
+        'Gmail inbox-read permission is needed to sync dealer replies. Tap Connect Gmail with Google once to approve.'
+      );
+    }
+    throw new Error(`Gmail API Error (403): ${errText || res.statusText}`);
   }
   if (!res.ok) {
     const errText = await res.text();

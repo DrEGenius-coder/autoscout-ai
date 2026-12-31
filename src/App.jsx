@@ -412,9 +412,9 @@ export default function App() {
     });
   }
 
-  async function handleSubmitDealerReply(thread, dealerMessage) {
+  async function handleSubmitDealerReply(thread, dealerMessage, meta = {}) {
     const u = await ensureSignedIn();
-    if (!u) return;
+    if (!u) return thread;
     const vehicle = vehicles.find((v) => v.id === thread.vehicle_id) || {
       id: thread.vehicle_id,
       year: 2022,
@@ -439,9 +439,11 @@ export default function App() {
       {
         round: evalRes.round,
         sender: 'dealer',
-        action: 'dealer_quote',
+        action: meta.source === 'gmail_sync' ? 'gmail_dealer_reply' : 'dealer_quote',
         offer_otd: evalRes.parsed_dealer_otd,
         content: dealerMessage,
+        ...(meta.gmailMessageId ? { gmail_message_id: meta.gmailMessageId } : {}),
+        ...(meta.source ? { source: meta.source } : {}),
         timestamp: new Date().toISOString(),
       },
       {
@@ -455,22 +457,42 @@ export default function App() {
         timestamp: new Date().toISOString(),
       },
     ];
-    await saveNegotiationDoc(u.uid, {
+    const nextOutreachLog = meta.gmailMessageId
+      ? [
+          ...(thread.outreach_log || []),
+          {
+            channel: 'gmail',
+            action: 'reply_synced',
+            recipient: meta.from || thread.dealer_email || thread.dealer_name,
+            id: meta.gmailMessageId,
+            gmail_message_id: meta.gmailMessageId,
+            threadId: meta.threadId || '',
+            rfcMessageId: meta.rfcMessageId || '',
+            subject: meta.subject || '',
+            timestamp: new Date().toISOString(),
+          },
+        ]
+      : thread.outreach_log || [];
+
+    return await saveNegotiationDoc(u.uid, {
       ...thread,
+      ...(meta.dealerEmail ? { dealer_email: meta.dealerEmail } : {}),
       current_dealer_otd: evalRes.parsed_dealer_otd,
       rounds_completed: evalRes.round,
       status: evalRes.status,
       savings_achieved: Math.max(0, thread.initial_otd - evalRes.parsed_dealer_otd),
-      messages: nextMessages,
+      messages: nextMessages.slice(-60),
+      outreach_log: nextOutreachLog.slice(-60),
     });
   }
 
-  async function handleRecordOutreach(thread, entry) {
+  async function handleRecordOutreach(thread, entry, extraUpdates = {}) {
     const u = await ensureSignedIn();
-    if (!u) return;
-    await saveNegotiationDoc(u.uid, {
+    if (!u) return thread;
+    return await saveNegotiationDoc(u.uid, {
       ...thread,
-      outreach_log: [...(thread.outreach_log || []), entry],
+      ...extraUpdates,
+      outreach_log: [...(thread.outreach_log || []), entry].slice(-60),
     });
   }
 
@@ -664,6 +686,7 @@ export default function App() {
 
         {activeTab === 'negotiation' && (
           <NegotiationArenaView
+            userEmail={user?.email || ''}
             vehicles={vehicles}
             negotiations={negotiations}
             runtimeConfig={runtimeConfig}

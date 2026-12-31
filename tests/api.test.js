@@ -183,4 +183,40 @@ test('normalizeModelForSources maps GTI, CX-50, and Lexus ES 350 cleanly for Tru
   assert.equal(cx50.carvanaModel, 'CX-50');
 });
 
+import {
+  decodeBase64UrlToUtf8,
+  encodeRfc2822ToBase64Url,
+  getThreadSyncContext,
+  stripQuotedEmailReply,
+} from '../src/services/gmailOutreach.js';
+
+test('Gmail thread sync encodes In-Reply-To headers, strips quoted email replies, and tracks synced IDs', () => {
+  const encoded = encodeRfc2822ToBase64Url({
+    to: 'sales@dealer.com',
+    subject: 'Out-The-Door Offer — 2024 Mazda CX-50',
+    bodyText: 'Can you match $27,400 OTD?',
+    inReplyTo: '<abc123@dealer.com>',
+  });
+  const decoded = decodeBase64UrlToUtf8(encoded);
+  assert.ok(decoded.includes('Subject: Re: Out-The-Door Offer — 2024 Mazda CX-50'));
+  assert.ok(decoded.includes('In-Reply-To: <abc123@dealer.com>'));
+  assert.ok(decoded.includes('References: <abc123@dealer.com>'));
+
+  const stripped = stripQuotedEmailReply(
+    'We can do $27,900 OTD if you come in tomorrow.\n\nOn Wed, Dec 30, 2026 at 2:10 PM Thomas wrote:\n> Can you match $27,400 OTD?'
+  );
+  assert.equal(stripped, 'We can do $27,900 OTD if you come in tomorrow.');
+
+  const ctx = getThreadSyncContext({
+    outreach_log: [
+      { channel: 'gmail', id: 'm1', threadId: 't99', subject: 'OTD Offer', rfcMessageId: '<r1@dealer.com>' },
+    ],
+    messages: [{ sender: 'dealer', gmail_message_id: 'm2', content: 'hi' }],
+  });
+  assert.equal(ctx.threadId, 't99');
+  assert.equal(ctx.lastRfcMessageId, '<r1@dealer.com>');
+  assert.equal(ctx.syncedMessageIds.has('m1'), true);
+  assert.equal(ctx.syncedMessageIds.has('m2'), true);
+});
+
 

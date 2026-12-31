@@ -1,16 +1,27 @@
-/** Direct Gmail REST API v1 outreach (draft creation & sending) using RFC 2822 base64url encoding. */
+/**
+ * Direct Gmail REST API v1 outreach & async thread sync:
+ * - Sends/drafts negotiation emails cleanly inside the same Gmail thread (threadId + In-Reply-To + References)
+ * - Syncs incoming dealer replies from Gmail threads (or discovers threads by dealer email)
+ * - Decodes MIME payloads and strips quoted previous messages so only the dealer's new quote is analyzed
+ */
 
-import { fetchWorkspaceApi } from './googleAuth';
+import { fetchWorkspaceApi } from './googleAuth.js';
 
-export function encodeRfc2822ToBase64Url({ to, subject, bodyText }) {
-  const mime = [
+export function encodeRfc2822ToBase64Url({ to, subject, bodyText, inReplyTo = '', references = '' }) {
+  const cleanSubject =
+    inReplyTo && !/^re:/i.test(String(subject || '').trim())
+      ? `Re: ${subject}`
+      : subject;
+  const headers = [
     `To: ${to}`,
-    `Subject: ${subject}`,
+    `Subject: ${cleanSubject}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="UTF-8"',
-    '',
-    bodyText,
-  ].join('\r\n');
+  ];
+  if (inReplyTo) headers.push(`In-Reply-To: ${inReplyTo}`);
+  if (references || inReplyTo) headers.push(`References: ${references || inReplyTo}`);
+  const mime = [...headers, '', bodyText].join('\r\n');
+
   let bin = '';
   for (const b of new TextEncoder().encode(mime)) {
     bin += String.fromCharCode(b);
@@ -18,26 +29,246 @@ export function encodeRfc2822ToBase64Url({ to, subject, bodyText }) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export async function createGmailDraft({ to, subject, bodyText }) {
-  const raw = encodeRfc2822ToBase64Url({ to, subject, bodyText });
-  return await fetchWorkspaceApi(
+export function decodeBase64UrlToUtf8(data = '') {
+  if (!data) return '';
+  const b64 = String(data).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+  const binary = atob(b64 + pad);
+  const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+/** Strip quoted previous messages & email signatures so only the dealer's new reply text remains. */
+export function stripQuotedEmailReply(rawText = '') {
+  const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+  const kept = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^On\s+.+wrote:\s*$/i.test(trimmed)) break;
+    if (/^-{2,}\s*Original Message\s*-{2,}$/i.test(trimmed)) break;
+    if (/^From:\s+.+@.+$/i.test(trimmed) && kept.length > 0) break;
+    if (/^_{5,}$/.test(trimmed)) break;
+    if (trimmed.startsWith('>')) continue;
+    kept.push(line);
+  }
+  return kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function stripHtmlTags(html = '') {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+/** Recursively extract best plain-text body from a Gmail API message payload. */
+export function extractPlainTextFromPayload(payload) {
+  if (!payload) return '';
+  if (payload.mimeType === 'text/plain' && payload.body?.data) {
+    return decodeBase64UrlToUtf8(payload.body.data);
+  }
+  if (Array.isArray(payload.parts) && payload.parts.length > 0) {
+    // Prefer text/plain first
+    for (const part of payload.parts) {
+      if (part.mimeType === 'text/plain' && part.body?.data) {
+        return decodeBase64UrlToUtf8(part.body.data);
+      }
+    }
+    // Recurse into nested multipart/*
+    for (const part of payload.parts) {
+      const nested = extractPlainTextFromPayload(part);
+      if (nested) return nested;
+    }
+  }
+  if (payload.mimeType === 'text/html' && payload.body?.data) {
+    return stripHtmlTags(decodeBase64UrlToUtf8(payload.body.data));
+  }
+  if (payload.body?.data) {
+    return decodeBase64UrlToUtf8(payload.body.data);
+  }
+  return '';
+}
+
+function getHeader(headers = [], name = '') {
+  const target = name.toLowerCase();
+  const hit = (headers || []).find((h) => String(h.name || '').toLowerCase() === target);
+  return hit?.value || '';
+}
+
+/** Extract latest Gmail threadId, RFC Message-ID, subject & already-synced Gmail message IDs from a negotiation doc. */
+export function getThreadSyncContext(negotiation = {}) {
+  const log = Array.isArray(negotiation.outreach_log) ? negotiation.outreach_log : [];
+  const msgs = Array.isArray(negotiation.messages) ? negotiation.messages : [];
+
+  let threadId = '';
+  let lastRfcMessageId = '';
+  let lastSubject = '';
+  const syncedMessageIds = new Set();
+
+  for (const entry of log) {
+    if (entry?.threadId) threadId = entry.threadId;
+    if (entry?.rfcMessageId) lastRfcMessageId = entry.rfcMessageId;
+    if (entry?.subject) lastSubject = entry.subject;
+    if (entry?.id && entry.channel === 'gmail') syncedMessageIds.add(String(entry.id));
+    if (entry?.gmail_message_id) syncedMessageIds.add(String(entry.gmail_message_id));
+  }
+  for (const m of msgs) {
+    if (m?.gmail_message_id) syncedMessageIds.add(String(m.gmail_message_id));
+  }
+
+  return {
+    threadId,
+    lastRfcMessageId,
+    lastSubject,
+    syncedMessageIds,
+  };
+}
+
+export async function createGmailDraft({
+  to,
+  subject,
+  bodyText,
+  threadId = '',
+  inReplyTo = '',
+  references = '',
+}) {
+  const raw = encodeRfc2822ToBase64Url({ to, subject, bodyText, inReplyTo, references });
+  const res = await fetchWorkspaceApi(
     'https://gmail.googleapis.com/gmail/v1/users/me/drafts',
     {
       method: 'POST',
-      body: JSON.stringify({ message: { raw } }),
+      body: JSON.stringify({
+        message: {
+          raw,
+          ...(threadId ? { threadId } : {}),
+        },
+      }),
     },
     { interactive: true }
   );
+  return {
+    id: res?.id || '',
+    messageId: res?.message?.id || '',
+    threadId: res?.message?.threadId || threadId || '',
+  };
 }
 
-export async function sendGmailMessage({ to, subject, bodyText }) {
-  const raw = encodeRfc2822ToBase64Url({ to, subject, bodyText });
-  return await fetchWorkspaceApi(
+export async function sendGmailMessage({
+  to,
+  subject,
+  bodyText,
+  threadId = '',
+  inReplyTo = '',
+  references = '',
+}) {
+  const raw = encodeRfc2822ToBase64Url({ to, subject, bodyText, inReplyTo, references });
+  const res = await fetchWorkspaceApi(
     'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
     {
       method: 'POST',
-      body: JSON.stringify({ raw }),
+      body: JSON.stringify({
+        raw,
+        ...(threadId ? { threadId } : {}),
+      }),
     },
     { interactive: true }
   );
+  return {
+    id: res?.id || '',
+    threadId: res?.threadId || threadId || '',
+  };
+}
+
+/**
+ * Fetch any unread/unimported dealer replies from Gmail for a negotiation thread.
+ * Looks up by saved Gmail threadId first, or discovers a matching thread by dealer_email.
+ */
+export async function fetchNewDealerReplies({
+  negotiation,
+  dealerEmailOverride = '',
+  userEmail = '',
+  interactive = true,
+}) {
+  const ctx = getThreadSyncContext(negotiation);
+  const dealerEmail = String(dealerEmailOverride || negotiation.dealer_email || '').trim().toLowerCase();
+  let targetThreadId = ctx.threadId;
+
+  // If no Gmail threadId recorded yet, search Gmail by dealer email so even externally started threads sync!
+  if (!targetThreadId && dealerEmail) {
+    const q = `from:${dealerEmail}`;
+    const listRes = await fetchWorkspaceApi(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=5`,
+      {},
+      { interactive }
+    );
+    const firstMsg = listRes?.messages?.[0];
+    if (firstMsg?.threadId) {
+      targetThreadId = firstMsg.threadId;
+    }
+  }
+
+  if (!targetThreadId) {
+    return { threadId: '', replies: [], checked: false };
+  }
+
+  const threadRes = await fetchWorkspaceApi(
+    `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(targetThreadId)}?format=full`,
+    {},
+    { interactive }
+  );
+
+  const rawMsgs = Array.isArray(threadRes?.messages) ? threadRes.messages : [];
+  const userLow = String(userEmail || '').trim().toLowerCase();
+  const replies = [];
+
+  for (const msg of rawMsgs) {
+    const msgId = String(msg.id || '');
+    if (!msgId || ctx.syncedMessageIds.has(msgId)) continue;
+
+    const labels = Array.isArray(msg.labelIds) ? msg.labelIds : [];
+    if (labels.includes('DRAFT')) continue;
+
+    const headers = msg.payload?.headers || [];
+    const fromHeader = getHeader(headers, 'From');
+    const fromLow = fromHeader.toLowerCase();
+
+    // Skip messages sent by the user themselves
+    const isSentByUser =
+      (userLow && fromLow.includes(userLow)) ||
+      (labels.includes('SENT') && (!dealerEmail || !fromLow.includes(dealerEmail)));
+    if (isSentByUser) continue;
+
+    const rawBody = extractPlainTextFromPayload(msg.payload) || msg.snippet || '';
+    const cleanedBody = stripQuotedEmailReply(rawBody);
+    if (!cleanedBody) continue;
+
+    replies.push({
+      gmailMessageId: msgId,
+      threadId: targetThreadId,
+      rfcMessageId: getHeader(headers, 'Message-ID'),
+      from: fromHeader,
+      subject: getHeader(headers, 'Subject') || ctx.lastSubject || `Out-The-Door Offer — ${negotiation.vehicle_label}`,
+      date: getHeader(headers, 'Date'),
+      body: cleanedBody.slice(0, 2500),
+    });
+  }
+
+  return {
+    threadId: targetThreadId,
+    replies,
+    checked: true,
+  };
 }
