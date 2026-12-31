@@ -7,6 +7,7 @@ export default function WebFormAssistModal({
   open,
   thread,
   contactUrl = '',
+  staffUrl = '',
   phone = '',
   isCraigslist = false,
   isPrivateParty = false,
@@ -83,10 +84,10 @@ export default function WebFormAssistModal({
               </>
             ) : (
               <>
-                <strong>Why Quick-Send?</strong> This dealership routes leads through a web form
-                instead of a public email. Copy your offer in 1 tap, paste it with your Gmail
-                address, and tap <strong>Mark as Sent</strong> to start the 24h clock &amp;
-                auto-sync their reply.
+                <strong>Why Quick-Send?</strong> This dealership routes web leads directly into
+                their CRM instead of a generic inbox. Copy your offer in 1 tap, paste it with your
+                Gmail address, and tap <strong>Mark as Sent</strong> — as soon as a rep replies to
+                your Gmail, AutoScout AI automatically learns their real email for every follow-up!
               </>
             )}
           </div>
@@ -217,9 +218,21 @@ export default function WebFormAssistModal({
               </a>
             )}
 
+            {!isCraigslist && !isPrivateParty && staffUrl && (
+              <a
+                id="btn-webform-open-staff"
+                href={staffUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary btn-sm"
+              >
+                <ExternalLink size={13} /> Open Staff Page
+              </a>
+            )}
+
             {smsHref && (
               <a id="btn-webform-sms" href={smsHref} className="btn btn-secondary btn-sm">
-                <Smartphone size={13} /> Text Seller ({phone})
+                <Smartphone size={13} /> Text Sales ({phone})
               </a>
             )}
           </div>

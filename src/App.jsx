@@ -24,6 +24,7 @@ import {
   resolveGoogleClientId,
   subscribeGmailAuth,
 } from './services/googleAuth';
+import { extractEmailAddress } from './services/gmailOutreach';
 import {
   addChatMessageDoc,
   clearAllVehiclesDocs,
@@ -84,6 +85,7 @@ export default function App() {
   const [runtimeConfig, setRuntimeConfig] = useState({
     geminiApiKey: '',
     geminiModel: 'gemini-2.5-flash',
+    hunterApiKey: '',
     googleClientId: resolveGoogleClientId(),
     twilioSid: '',
     twilioToken: '',
@@ -265,7 +267,12 @@ export default function App() {
           existing_url: item.url || '',
         }));
       if (toHarvest.length > 0) {
-        const res = await api.harvestDealers({ dealers: toHarvest });
+        const res = await api.harvestDealers({
+          dealers: toHarvest,
+          gemini_api_key: runtimeConfig.geminiApiKey || '',
+          gemini_model: runtimeConfig.geminiModel || 'gemini-2.5-flash',
+          hunter_api_key: runtimeConfig.hunterApiKey || '',
+        });
         for (const r of res?.results || []) {
           if (r?.dealer_name) harvestMap.set(r.dealer_name.toLowerCase(), r);
         }
@@ -418,7 +425,7 @@ export default function App() {
     }
   }
 
-  async function handleAutoHarvestEmails(targetThreads) {
+  async function handleAutoHarvestEmails(targetThreads, { replaceBouncedIds = new Set() } = {}) {
     const u = await ensureSignedIn();
     if (!u || !Array.isArray(targetThreads) || targetThreads.length === 0) return {};
     const dealerRequests = targetThreads.map((t) => {
@@ -429,7 +436,12 @@ export default function App() {
         existing_url: veh?.listing_url || '',
       };
     });
-    const res = await api.harvestDealers({ dealers: dealerRequests });
+    const res = await api.harvestDealers({
+      dealers: dealerRequests,
+      gemini_api_key: runtimeConfig.geminiApiKey || '',
+      gemini_model: runtimeConfig.geminiModel || 'gemini-2.5-flash',
+      hunter_api_key: runtimeConfig.hunterApiKey || '',
+    });
     const byUrl = new Map();
     const byName = new Map();
     for (const r of res?.results || []) {
@@ -445,7 +457,8 @@ export default function App() {
         byName.get(String(thread.dealer_name || '').toLowerCase());
       if (!match) continue;
       metaByThreadId[thread.id] = match;
-      const nextEmail = thread.dealer_email || match.email || '';
+      const canReplaceEmail = !String(thread.dealer_email || '').trim() || replaceBouncedIds.has(thread.id);
+      const nextEmail = canReplaceEmail && match.email ? match.email : thread.dealer_email || '';
       const nextPhone = thread.dealer_phone || match.phone || '';
       if (
         (nextEmail && nextEmail !== (thread.dealer_email || '')) ||
@@ -561,9 +574,20 @@ export default function App() {
         ]
       : thread.outreach_log || [];
 
+    // Auto-learn the real human sales rep's email from synced Gmail replies (replaces blank or bounced addresses!)
+    const repFromEmail = meta.source === 'gmail_sync' ? extractEmailAddress(meta.from || '') : '';
+    const userLow = String(u.email || '').trim().toLowerCase();
+    const isUsableRepEmail =
+      repFromEmail &&
+      repFromEmail !== userLow &&
+      !/(noreply|no-reply|donotreply|do-not-reply|mailer-daemon|postmaster@)/i.test(repFromEmail);
+    const resolvedDealerEmail = isUsableRepEmail
+      ? repFromEmail
+      : meta.dealerEmail || thread.dealer_email || '';
+
     return await saveNegotiationDoc(u.uid, {
       ...thread,
-      ...(meta.dealerEmail ? { dealer_email: meta.dealerEmail } : {}),
+      ...(resolvedDealerEmail ? { dealer_email: resolvedDealerEmail } : {}),
       current_dealer_otd: evalRes.parsed_dealer_otd,
       rounds_completed: evalRes.round,
       status: evalRes.status,

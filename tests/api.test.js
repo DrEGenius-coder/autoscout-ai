@@ -475,14 +475,19 @@ test('TCO model-specific lookup produces higher maintenance & insurance for BMW 
   assert.ok(bmw.tco.breakdown.insurance > corolla.tco.breakdown.insurance);
 });
 
-import { classifyIncomingGmailMessage } from '../src/services/gmailOutreach.js';
+import { classifyIncomingGmailMessage, extractEmailAddress } from '../src/services/gmailOutreach.js';
+import {
+  fingerprintDealerPlatform,
+  resolveVerifiedAutoGroup,
+  extractStructuredContactFromHtml,
+} from '../lib/dealerHarvester.js';
 
 test('classifyIncomingGmailMessage separates bounces and CRM auto-acks from real dealer bids', () => {
   assert.equal(
     classifyIncomingGmailMessage({
       from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>',
       subject: 'Delivery Status Notification (Failure)',
-      body: "Address not found: Your message wasn't delivered to sales@bmwofsouthatlanta.com because the address couldn't be found. 550 5.1.1 User unknown.",
+      body: "Address not found: Your message wasn't delivered to sales@bmwofsouthatlanta.com because the address couldn't be found. 554 5.7.1 Recipient address rejected: user does not exist.",
     }),
     'bounce'
   );
@@ -505,6 +510,42 @@ test('classifyIncomingGmailMessage separates bounces and CRM auto-acks from real
     }),
     'dealer_reply'
   );
+
+  assert.equal(
+    extractEmailAddress('Darryl Jefferson <DJefferson@SonsAutoGroup.com>'),
+    'djefferson@sonsautogroup.com'
+  );
+});
+
+test('dealerHarvester fingerprints CMS platforms from robots.txt, parses JSON-LD contacts, and resolves verified auto groups', () => {
+  const di = fingerprintDealerPlatform(
+    'User-agent: *\nDisallow: /wp-admin/\nDisallow: /wp-content/uploads/gravity_forms/'
+  );
+  assert.equal(di.platform, 'DealerInspire');
+  assert.equal(di.contact_path, '/contact-us/');
+  assert.equal(di.staff_path, '/about-us/staff/');
+
+  const ddc = fingerprintDealerPlatform('User-agent: *\nDisallow: /used-inventory/\nAllow: /dealership/');
+  assert.equal(ddc.platform, 'Dealer.com');
+  assert.equal(ddc.contact_path, '/contact.htm');
+  assert.equal(ddc.staff_path, '/dealership/staff.htm');
+
+  const don = fingerprintDealerPlatform('User-agent: *\nDisallow: /searchused.aspx');
+  assert.equal(don.platform, 'DealerOn');
+  assert.equal(don.contact_path, '/contactus.aspx');
+  assert.equal(don.staff_path, '/staff.aspx');
+
+  const group = resolveVerifiedAutoGroup('BMW of South Atlanta', 'bmwofsouthatlanta.com');
+  assert.equal(group.email, 'sonsinfo@sonsautogroup.com');
+  assert.equal(group.phone, '770-954-7738');
+
+  const ld = extractStructuredContactFromHtml(`
+    <script type="application/ld+json">
+      {"@type":"AutoDealer","telephone":"(770) 954-7738","contactPoint":{"contactType":"Internet Sales","email":"desk@exampledealer.com"}}
+    </script>
+  `);
+  assert.equal(ld.emails[0].email, 'desk@exampledealer.com');
+  assert.equal(ld.phones[0], '770-954-7738');
 });
 
 

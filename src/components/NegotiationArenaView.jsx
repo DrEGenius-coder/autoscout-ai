@@ -282,15 +282,28 @@ export default function NegotiationArenaView({
     );
   }
 
-  // Automatically harvest missing dealer emails in the background ($0 cost) as soon as threads appear!
+  // Automatically harvest missing or bounced dealer emails in the background ($0 cost) as soon as threads appear!
   const runAutoHarvest = useCallback(
     async (targetThreads, { silent = false } = {}) => {
       if (!onAutoHarvestEmails || !targetThreads.length) return;
       setHarvestingEmails(true);
       try {
-        const meta = await onAutoHarvestEmails(targetThreads);
+        const replaceBouncedIds = new Set(
+          targetThreads
+            .filter((t) => analyzeThreadOutreach(t, dealerEmails[t.id] ?? t.dealer_email ?? '').isBounced)
+            .map((t) => t.id)
+        );
+        const meta = await onAutoHarvestEmails(targetThreads, { replaceBouncedIds });
         if (meta && Object.keys(meta).length > 0) {
           setHarvestMeta((prev) => ({ ...prev, ...meta }));
+          // Clear stale local input overrides for any bounced thread that got upgraded to a verified email
+          setDealerEmails((prev) => {
+            const next = { ...prev };
+            for (const tid of replaceBouncedIds) {
+              if (meta[tid]?.email) delete next[tid];
+            }
+            return next;
+          });
           const foundCount = Object.values(meta).filter((m) => m?.found && m?.email).length;
           const formCount = Object.values(meta).filter((m) => !m?.found && !m?.no_haggle && m?.contact_url).length;
           if (!silent || foundCount > 0) {
@@ -298,15 +311,15 @@ export default function NegotiationArenaView({
               type: foundCount > 0 ? 'success' : 'info',
               text:
                 foundCount > 0
-                  ? `Auto-harvested ${foundCount} dealer email${foundCount === 1 ? '' : 's'} directly from dealership websites${
+                  ? `Found ${foundCount} verified dealer email${foundCount === 1 ? '' : 's'}${
                       formCount > 0
-                        ? ` (${formCount} dealer${formCount === 1 ? ' uses' : 's use'} a web contact form — quick-copy link added)`
+                        ? ` (${formCount} dealer${formCount === 1 ? ' uses' : 's use'} a web contact form — quick-send & staff page links added)`
                         : ''
                     }. Ready for 1-tap send!`
                   : `Checked ${targetThreads.length} dealer site${targetThreads.length === 1 ? '' : 's'} — ${
                       formCount > 0
-                        ? `${formCount} use web contact forms (use "Copy & Open Form" below).`
-                        : 'enter email manually or tap a dealer row.'
+                        ? `${formCount} use web contact forms (use "Web-Form Quick-Send" or "Open Staff Page" below).`
+                        : 'enter email manually or open the dealer staff page.'
                     }`,
             });
           }
@@ -319,19 +332,19 @@ export default function NegotiationArenaView({
         setHarvestingEmails(false);
       }
     },
-    [onAutoHarvestEmails]
+    [onAutoHarvestEmails, dealerEmails]
   );
 
   useEffect(() => {
-    const missing = activeThreads.filter(
-      (t) =>
-        t.mode !== 'autonomous_sim' &&
-        !String(t.dealer_email || '').trim() &&
-        !harvestedIdsRef.current.has(t.id)
-    );
-    if (missing.length === 0) return;
-    missing.forEach((t) => harvestedIdsRef.current.add(t.id));
-    runAutoHarvest(missing, { silent: true });
+    const needLookup = activeThreads.filter((t) => {
+      if (t.mode === 'autonomous_sim' || harvestedIdsRef.current.has(t.id)) return false;
+      const missingEmail = !String(t.dealer_email || '').trim();
+      const bouncedEmail = analyzeThreadOutreach(t, t.dealer_email || '').isBounced;
+      return missingEmail || bouncedEmail;
+    });
+    if (needLookup.length === 0) return;
+    needLookup.forEach((t) => harvestedIdsRef.current.add(t.id));
+    runAutoHarvest(needLookup, { silent: true });
   }, [activeThreads, runAutoHarvest]);
 
   const syncSingleThread = useCallback(
@@ -1729,25 +1742,9 @@ export default function NegotiationArenaView({
                               }
                               onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
                             />
-                            {((!trimmedEmail && (hMeta?.suggested_email || contactUrl || isCl)) ||
-                              (outreachState.isBounced && latestAgent && (contactUrl || isCl))) && (
+                            {((!trimmedEmail && (contactUrl || hMeta?.staff_url || isCl)) ||
+                              (outreachState.isBounced && latestAgent && (contactUrl || hMeta?.staff_url || isCl))) && (
                               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                                {!trimmedEmail && hMeta?.suggested_email && (
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-sm"
-                                    style={{ fontSize: 11.5, padding: '3px 8px' }}
-                                    onClick={() => {
-                                      setDealerEmails((prev) => ({
-                                        ...prev,
-                                        [thread.id]: hMeta.suggested_email,
-                                      }));
-                                      handleSaveEmailOnBlur(thread, hMeta.suggested_email);
-                                    }}
-                                  >
-                                    <Sparkles size={11} /> Use {hMeta.suggested_email}
-                                  </button>
-                                )}
                                 {latestAgent && (contactUrl || isCl) && (
                                   <button
                                     id={`btn-open-webform-${thread.id}`}
@@ -1758,6 +1755,7 @@ export default function NegotiationArenaView({
                                       setWebFormModal({
                                         thread,
                                         contactUrl,
+                                        staffUrl: hMeta?.staff_url || '',
                                         phone: rowPhone,
                                         isCraigslist: isCl,
                                         isPrivateParty: isPrivate,
@@ -1769,6 +1767,18 @@ export default function NegotiationArenaView({
                                     <Globe size={11} />
                                     {isCl ? 'Craigslist Quick-Send' : 'Web-Form Quick-Send'}
                                   </button>
+                                )}
+                                {!isCl && !isPrivate && hMeta?.staff_url && (
+                                  <a
+                                    id={`btn-open-staff-${thread.id}`}
+                                    href={hMeta.staff_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn btn-secondary btn-sm"
+                                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                  >
+                                    <ExternalLink size={11} /> Open Staff Page
+                                  </a>
                                 )}
                               </div>
                             )}
@@ -2282,6 +2292,7 @@ export default function NegotiationArenaView({
         open={Boolean(webFormModal)}
         thread={webFormModal?.thread || null}
         contactUrl={webFormModal?.contactUrl || ''}
+        staffUrl={webFormModal?.staffUrl || ''}
         phone={webFormModal?.phone || ''}
         isCraigslist={Boolean(webFormModal?.isCraigslist)}
         isPrivateParty={Boolean(webFormModal?.isPrivateParty)}

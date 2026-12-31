@@ -108,6 +108,15 @@ function getHeader(headers = [], name = '') {
   return hit?.value || '';
 }
 
+/** Extract clean lowercase email address from an RFC-2822 From header ("Name <user@domain.com>"). */
+export function extractEmailAddress(headerValue = '') {
+  const raw = String(headerValue || '').trim();
+  if (!raw) return '';
+  const angle = raw.match(/<([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})>/);
+  const plain = angle ? angle[1] : raw.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/)?.[1] || '';
+  return plain.trim().toLowerCase();
+}
+
 /** Extract latest Gmail threadId, RFC Message-ID, subject & already-synced Gmail message IDs from a negotiation doc. */
 export function getThreadSyncContext(negotiation = {}) {
   const log = Array.isArray(negotiation.outreach_log) ? negotiation.outreach_log : [];
@@ -194,7 +203,7 @@ export async function sendGmailMessage({
 
 const BOUNCE_FROM_RE = /\b(mailer-daemon|postmaster@|mail\s*delivery\s*subsystem|noreply-dmarc|daemon@)\b/i;
 const BOUNCE_BODY_RE =
-  /\b(delivery\s*status\s*notification|address\s*not\s*found|message\s*not\s*delivered|delivery\s*incomplete|undeliverable|user\s*unknown|mailbox\s*unavailable|recipient\s*address\s*rejected|550\s*5\.1\.1|550\s*5\.4\.1|domain\s*not\s*found|wasn't\s*delivered\s*to)\b/i;
+  /\b(delivery\s*status\s*notification|address\s*not\s*found|message\s*not\s*delivered|delivery\s*incomplete|undeliverable|user\s*unknown|mailbox\s*unavailable|recipient\s*address\s*rejected|550\s*5\.1\.1|550\s*5\.4\.1|554\s*5\.7\.1|does\s*not\s*exist|domain\s*not\s*found|wasn't\s*delivered\s*to)\b/i;
 
 const AUTO_REPLY_SUBJECT_RE =
   /\b(auto[- ]?reply|automatic\s*reply|out\s*of\s*office|we\s*received\s*your|thank\s*you\s*for\s*(?:your\s*)?(?:contacting|inquiry|reaching\s*out|emailing)|inquiry\s*received)\b/i;
@@ -243,7 +252,7 @@ export function classifyIncomingGmailMessage({ from = '', subject = '', body = '
 
 /**
  * Fetch any unread/unimported dealer replies from Gmail for a negotiation thread.
- * Looks up by saved Gmail threadId first, or discovers a matching thread by dealer_email.
+ * Looks up by saved Gmail threadId first, or discovers a matching thread by dealer_email or webform dealer/model match.
  * Separates genuine dealer replies from delivery bounces and CRM auto-responders.
  */
 export async function fetchNewDealerReplies({
@@ -254,10 +263,14 @@ export async function fetchNewDealerReplies({
 }) {
   const ctx = getThreadSyncContext(negotiation);
   const dealerEmail = String(dealerEmailOverride || negotiation.dealer_email || '').trim().toLowerCase();
-  let targetThreadId = ctx.threadId;
+  const log = Array.isArray(negotiation?.outreach_log) ? negotiation.outreach_log : [];
+  const lastLogEntry = log[log.length - 1] || null;
+  const latestWasWebform = lastLogEntry?.channel === 'webform';
 
-  // If no Gmail threadId recorded yet, search Gmail by dealer email OR webform/Craigslist reply match!
-  if (!targetThreadId && dealerEmail) {
+  // If the latest outreach was a Web-Form submission (e.g. after a bounce), prefer searching for the new incoming rep reply
+  let targetThreadId = latestWasWebform ? '' : ctx.threadId;
+
+  if (!targetThreadId && !latestWasWebform && dealerEmail) {
     const q = `from:${dealerEmail}`;
     const listRes = await fetchWorkspaceApi(
       `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=5`,
@@ -268,8 +281,10 @@ export async function fetchNewDealerReplies({
     if (firstMsg?.threadId) {
       targetThreadId = firstMsg.threadId;
     }
-  } else if (!targetThreadId) {
-    const webformEntry = (negotiation?.outreach_log || []).find((e) => e?.channel === 'webform');
+  }
+
+  if (!targetThreadId) {
+    const webformEntry = [...log].reverse().find((e) => e?.channel === 'webform');
     if (webformEntry) {
       const modelWords = String(negotiation?.vehicle_label || '')
         .split(/\s+/)
@@ -297,6 +312,10 @@ export async function fetchNewDealerReplies({
         }
       }
     }
+  }
+
+  if (!targetThreadId && ctx.threadId) {
+    targetThreadId = ctx.threadId;
   }
 
   if (!targetThreadId) {

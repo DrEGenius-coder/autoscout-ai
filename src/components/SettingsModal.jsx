@@ -11,6 +11,7 @@ import {
 export default function SettingsModal({ open, runtimeConfig, onSave, onClose }) {
   const [geminiApiKey, setGeminiApiKey] = useState(runtimeConfig.geminiApiKey || '');
   const [geminiModel, setGeminiModel] = useState(runtimeConfig.geminiModel || 'gemini-2.5-flash');
+  const [hunterApiKey, setHunterApiKey] = useState(runtimeConfig.hunterApiKey || '');
   const [twilioSid, setTwilioSid] = useState(runtimeConfig.twilioSid || '');
   const [twilioToken, setTwilioToken] = useState(runtimeConfig.twilioToken || '');
   const [twilioFrom, setTwilioFrom] = useState(runtimeConfig.twilioFrom || '');
@@ -31,6 +32,7 @@ export default function SettingsModal({ open, runtimeConfig, onSave, onClose }) 
       ...runtimeConfig,
       geminiApiKey: geminiApiKey.trim(),
       geminiModel,
+      hunterApiKey: hunterApiKey.trim(),
       twilioSid: twilioSid.trim(),
       twilioToken: twilioToken.trim(),
       twilioFrom: twilioFrom.trim(),
@@ -140,11 +142,58 @@ export default function SettingsModal({ open, runtimeConfig, onSave, onClose }) 
           {/* Optional Advanced Keys tucked neatly away */}
           <details className="external-portals-details">
             <summary style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <SlidersHorizontal size={13} /> Optional Advanced Integrations (Twilio SMS / Custom
-              Gemini Key)
+              <SlidersHorizontal size={13} /> Optional Advanced Integrations (Email Finder / Twilio
+              SMS / Gemini)
             </summary>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 14 }}>
+              <div>
+                <p className="section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <KeyRound size={12} /> Protected-Site Dealer Email Lookup (Optional)
+                </p>
+                <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--ink-secondary)' }}>
+                  Open dealer sites &amp; major auto groups harvest automatically at $0. Add a free
+                  Hunter.io key (25 searches/mo) or Gemini key (Google Search grounding) to look up
+                  real Internet Sales emails on Cloudflare-protected sites too.
+                </p>
+                <div className="field-grid">
+                  <div className="field">
+                    <label htmlFor="cfg-hunter-key">Hunter.io API Key (Free Tier)</label>
+                    <input
+                      id="cfg-hunter-key"
+                      type="password"
+                      className="input mono"
+                      placeholder="Optional — 25 free/mo"
+                      value={hunterApiKey}
+                      onChange={(e) => setHunterApiKey(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="cfg-gemini-key">Gemini API Key (Google Search)</label>
+                    <input
+                      id="cfg-gemini-key"
+                      type="password"
+                      className="input mono"
+                      placeholder="AIza..."
+                      value={geminiApiKey}
+                      onChange={(e) => setGeminiApiKey(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="cfg-gemini-model">Gemini Model</label>
+                    <select
+                      id="cfg-gemini-model"
+                      className="select mono"
+                      value={geminiModel}
+                      onChange={(e) => setGeminiModel(e.target.value)}
+                    >
+                      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                      <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <p className="section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <MessageSquare size={12} /> Direct SMS via Twilio (Optional)
@@ -180,37 +229,6 @@ export default function SettingsModal({ open, runtimeConfig, onSave, onClose }) 
                       value={twilioFrom}
                       onChange={(e) => setTwilioFrom(e.target.value)}
                     />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <p className="section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <KeyRound size={12} /> Custom Gemini API Key (Optional)
-                </p>
-                <div className="field-grid">
-                  <div className="field">
-                    <label htmlFor="cfg-gemini-key">Gemini API Key</label>
-                    <input
-                      id="cfg-gemini-key"
-                      type="password"
-                      className="input mono"
-                      placeholder="AIza..."
-                      value={geminiApiKey}
-                      onChange={(e) => setGeminiApiKey(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="cfg-gemini-model">Model</label>
-                    <select
-                      id="cfg-gemini-model"
-                      className="select mono"
-                      value={geminiModel}
-                      onChange={(e) => setGeminiModel(e.target.value)}
-                    >
-                      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                      <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                    </select>
                   </div>
                 </div>
               </div>

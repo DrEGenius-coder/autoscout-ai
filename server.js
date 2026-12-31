@@ -196,12 +196,23 @@ app.post('/api/tco', (req, res) => {
 // ---------------- Automatic Dealer Contact Harvester ($0 Cost) ----------------
 
 app.post('/api/dealers/harvest', async (req, res) => {
-  const { dealers = [] } = req.body || {};
+  const {
+    dealers = [],
+    gemini_api_key = '',
+    gemini_model = 'gemini-2.5-flash',
+    hunter_api_key = '',
+  } = req.body || {};
   if (!Array.isArray(dealers) || dealers.length === 0) {
     return res.json({ results: [] });
   }
   try {
-    const results = await harvestDealersBatch(dealers);
+    const effectiveGeminiKey = String(gemini_api_key || process.env.GEMINI_API_KEY || '').trim();
+    const effectiveHunterKey = String(hunter_api_key || process.env.HUNTER_API_KEY || '').trim();
+    const results = await harvestDealersBatch(dealers, {
+      gemini_api_key: effectiveGeminiKey,
+      gemini_model: String(gemini_model || 'gemini-2.5-flash'),
+      hunter_api_key: effectiveHunterKey,
+    });
     return res.json({ results });
   } catch (err) {
     return res.status(500).json({ error: err.message, results: [] });
