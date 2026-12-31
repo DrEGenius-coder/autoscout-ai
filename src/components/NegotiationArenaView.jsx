@@ -69,13 +69,14 @@ function statusLabel(thread) {
   return String(thread.status || 'active').replace('_', ' ');
 }
 
-/** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail or Web-Form entry. */
+/** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail, Web-Form, or SMS entry. */
 function getBidCountdown(thread, forceActive = false) {
   if (thread.mode === 'autonomous_sim' || (!forceActive && thread.status !== 'active')) return null;
   const sentEntries = (thread.outreach_log || []).filter(
     (e) =>
       ((e.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
-        e.channel === 'webform') &&
+        e.channel === 'webform' ||
+        e.channel === 'sms') &&
       e.timestamp
   );
   if (!sentEntries.length) return null;
@@ -131,6 +132,7 @@ export default function NegotiationArenaView({
   const [lastSyncedAt, setLastSyncedAt] = useState('');
   const [freshCounterIds, setFreshCounterIds] = useState({});
   const [recentlySentIds, setRecentlySentIds] = useState({});
+  const [smsOpenedIds, setSmsOpenedIds] = useState({});
   const [harvestingEmails, setHarvestingEmails] = useState(false);
   const [harvestMeta, setHarvestMeta] = useState({});
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -904,7 +906,7 @@ export default function NegotiationArenaView({
     return (
       harvestMeta[t.id]?.channel_hint === 'craigslist' ||
       /craigslist\.org/i.test(veh?.listing_url || '') ||
-      /^(local listing|private seller)\s*\(/i.test(t.dealer_name || '')
+      /^(?:local listing\s*\(|private seller\s*\(|craigslist\b)/i.test(t.dealer_name || '')
     );
   }
 
@@ -914,6 +916,47 @@ export default function NegotiationArenaView({
       String(veh?.seller_type || '').toLowerCase() === 'private' ||
       /^private seller\s*\(/i.test(t.dealer_name || '')
     );
+  }
+
+  function buildShortSmsMessage(thread, isPrivate, isCl) {
+    const target = fmtMoney(thread.target_otd);
+    if (isPrivate || isCl) {
+      return `Hi — I'm a serious local buyer interested in your ${thread.vehicle_label}. I'm comparing a few cars over the next 24h and can move fast with bank-verified funds around ${target}. Quick check: is the clean title in hand in your name, and are you open to a quick mechanic inspection?${userEmail ? ` You can also email me at ${userEmail}.` : ''}`;
+    }
+    return `Hi — I'm a serious, pre-approved local buyer interested in your ${thread.vehicle_label}. I'm comparing a few quotes over the next 24h and ready to move quickly around ${target} out-the-door (no add-ons). What is your best itemized OTD price?${userEmail ? ` Email: ${userEmail}` : ''}`;
+  }
+
+  async function handleMarkSmsSent(thread, phone) {
+    setOutreachBanner(null);
+    try {
+      setRecentlySentIds((prev) => ({ ...prev, [thread.id]: true }));
+      await onRecordOutreach(
+        thread,
+        {
+          channel: 'sms',
+          action: 'sent_mobile_sms',
+          recipient: phone || thread.dealer_name,
+          timestamp: new Date().toISOString(),
+        },
+        {
+          ...(phone ? { dealer_phone: phone } : {}),
+          ...(thread.status !== 'accepted' && thread.status !== 'walked_away'
+            ? { status: 'active' }
+            : {}),
+        }
+      );
+      setFreshCounterIds((prev) => {
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setOutreachBanner({
+        type: 'success',
+        text: `Marked ${thread.dealer_name} as texted (${phone}) — 24h clock started!`,
+      });
+    } catch (err) {
+      setOutreachBanner({ type: 'error', text: err.message });
+    }
   }
 
   async function handleMarkWebFormSent({ thread, contactUrl, subject, isCraigslist }) {
@@ -965,6 +1008,9 @@ export default function NegotiationArenaView({
     if (st.isBounced) return true;
     return isReadyToSend(t) && !getThreadEmail(t);
   });
+  const autoHarvestableThreads = needsEmailThreads.filter(
+    (t) => !(isThreadCraigslist(t) && harvestMeta[t.id])
+  );
   const awaitingThreads = activeThreads.filter((t) => {
     if (t.mode === 'autonomous_sim') return false;
     const st = getThreadOutreachState(t);
@@ -1455,18 +1501,18 @@ export default function NegotiationArenaView({
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                {needsEmailThreads.length > 0 && (
+                {autoHarvestableThreads.length > 0 && (
                   <button
                     id="btn-auto-harvest-emails"
                     type="button"
                     className="btn btn-secondary btn-sm"
                     disabled={harvestingEmails}
-                    onClick={() => runAutoHarvest(needsEmailThreads, { silent: false })}
+                    onClick={() => runAutoHarvest(autoHarvestableThreads, { silent: false })}
                   >
                     <Sparkles size={13} />
                     {harvestingEmails
                       ? 'Finding Emails…'
-                      : `Auto-Find Emails (${needsEmailThreads.length})`}
+                      : `Auto-Find Emails (${autoHarvestableThreads.length})`}
                   </button>
                 )}
                 <button
@@ -1665,9 +1711,35 @@ export default function NegotiationArenaView({
                               }
                               onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
                             />
-                            {((!trimmedEmail && (contactUrl || hMeta?.staff_url || isCl)) ||
-                              (outreachState.isBounced && latestAgent && (contactUrl || hMeta?.staff_url || isCl))) && (
+                            {((!trimmedEmail && (contactUrl || hMeta?.staff_url || rowPhone || isCl)) ||
+                              (outreachState.isBounced && latestAgent && (contactUrl || hMeta?.staff_url || rowPhone || isCl))) && (
                               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                                {rowPhone && (
+                                  <a
+                                    id={`btn-card-sms-${thread.id}`}
+                                    href={`sms:${encodeURIComponent(rowPhone)}?body=${encodeURIComponent(
+                                      buildShortSmsMessage(thread, isPrivate, isCl)
+                                    )}`}
+                                    className="btn btn-primary btn-sm"
+                                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                    onClick={() =>
+                                      setSmsOpenedIds((prev) => ({ ...prev, [thread.id]: true }))
+                                    }
+                                  >
+                                    <Smartphone size={11} /> Text {isCl || isPrivate ? 'Seller' : 'Sales'} ({rowPhone})
+                                  </a>
+                                )}
+                                {rowPhone && smsOpenedIds[thread.id] && !isEffActive && (
+                                  <button
+                                    id={`btn-mark-sms-sent-${thread.id}`}
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                    onClick={() => handleMarkSmsSent(thread, rowPhone)}
+                                  >
+                                    <Check size={11} /> Mark SMS Sent
+                                  </button>
+                                )}
                                 {latestAgent && (contactUrl || isCl) && (
                                   <button
                                     id={`btn-open-webform-${thread.id}`}

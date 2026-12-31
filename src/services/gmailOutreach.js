@@ -306,7 +306,8 @@ export function analyzeThreadOutreach(thread, currentEmailRaw = '') {
     const e = log[i];
     if (
       (e?.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
-      e?.channel === 'webform'
+      e?.channel === 'webform' ||
+      e?.channel === 'sms'
     ) {
       sentCount += 1;
       lastSentIdx = i;
