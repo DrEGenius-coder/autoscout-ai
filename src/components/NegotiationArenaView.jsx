@@ -31,10 +31,22 @@ import { getAccessToken, hasValidAccessToken, subscribeGmailAuth } from '../serv
 import ConfirmActionModal from './ConfirmActionModal';
 import GoogleAuthorizeButton from './GoogleAuthorizeButton';
 
-function statusBadge(status) {
-  if (status === 'accepted') return 'badge-green';
-  if (status === 'walked_away') return 'badge-red';
+function statusBadge(thread) {
+  if (thread.mode === 'autonomous_sim') return 'badge-amber';
+  if (thread.status === 'accepted') return 'badge-green';
+  if (thread.status === 'walked_away') return 'badge-red';
+  if (thread.status === 'drafting') return 'badge-neutral';
   return 'badge-amber';
+}
+
+function statusLabel(thread) {
+  if (thread.mode === 'autonomous_sim') return 'Practice Sim (Not Sent)';
+  if (thread.status === 'drafting') return 'Opening Offer Ready';
+  if (thread.status === 'active') return 'Sent · Awaiting Reply';
+  if (thread.status === 'countered') return 'Counter-Offer Ready';
+  if (thread.status === 'accepted') return 'Deal Accepted';
+  if (thread.status === 'walked_away') return 'Walked Away';
+  return String(thread.status || 'active').replace('_', ' ');
 }
 
 export default function NegotiationArenaView({
@@ -42,6 +54,7 @@ export default function NegotiationArenaView({
   vehicles,
   negotiations,
   runtimeConfig,
+  onPrepareOpeningOffers,
   onRunAutonomous,
   onInitCopilotPlan,
   onSubmitDealerReply,
@@ -49,7 +62,7 @@ export default function NegotiationArenaView({
   onOpenSettings,
 }) {
   const [aggression, setAggression] = useState('balanced');
-  const [maxRounds, setMaxRounds] = useState(4);
+  const [preparingReal, setPreparingReal] = useState(false);
   const [running, setRunning] = useState(false);
   const [arenaBanner, setArenaBanner] = useState(null);
   const [replyInputs, setReplyInputs] = useState({});
@@ -200,11 +213,28 @@ export default function NegotiationArenaView({
     }
   }
 
+  async function handlePrepareRealOffers() {
+    setPreparingReal(true);
+    setArenaBanner(null);
+    setOutreachBanner(null);
+    try {
+      await onPrepareOpeningOffers?.(aggression);
+      setOutreachBanner({
+        type: 'success',
+        text: `Drafted clean Round-1 Opening Offers for ${vehicles.length} car${vehicles.length === 1 ? '' : 's'}. Enter each dealer's email and tap Send via Gmail when ready.`,
+      });
+    } catch (err) {
+      setOutreachBanner({ type: 'error', text: err.message });
+    } finally {
+      setPreparingReal(false);
+    }
+  }
+
   async function handleRunAutonomous() {
     setRunning(true);
     setOutreachBanner(null);
     try {
-      const res = await onRunAutonomous({ maxRounds: Number(maxRounds), aggression });
+      const res = await onRunAutonomous({ maxRounds: 4, aggression });
       if (res?.summary) setArenaBanner(res);
     } catch (err) {
       setOutreachBanner({ type: 'error', text: err.message });
@@ -352,7 +382,10 @@ export default function NegotiationArenaView({
             subject,
             timestamp: new Date().toISOString(),
           },
-          { dealer_email: target }
+          {
+            dealer_email: target,
+            ...(thread.status === 'drafting' ? { status: 'active' } : {}),
+          }
         );
         setFreshCounterIds((prev) => {
           const next = { ...prev };
@@ -397,14 +430,18 @@ export default function NegotiationArenaView({
   }
 
   const activeThreads = negotiations || [];
+  const hasSimulatedThreads = activeThreads.some((t) => t.mode === 'autonomous_sim');
+  const realNegotiatedThreads = activeThreads.filter(
+    (t) => t.mode !== 'autonomous_sim' && (t.rounds_completed > 0 || t.savings_achieved > 0)
+  );
   const bestThread =
-    arenaBanner?.winner ||
-    (activeThreads.length > 0
+    realNegotiatedThreads.length > 0
       ? (() => {
-          const accepted = activeThreads.filter((n) => n.status === 'accepted');
-          const pool = accepted.length > 0 ? accepted : activeThreads;
+          const accepted = realNegotiatedThreads.filter((n) => n.status === 'accepted');
+          const pool = accepted.length > 0 ? accepted : realNegotiatedThreads;
           const top = [...pool].sort((a, b) => a.current_dealer_otd - b.current_dealer_otd)[0];
           return {
+            isSimulated: false,
             dealer_name: top.dealer_name,
             vehicle_label: top.vehicle_label,
             initial_otd: top.initial_otd,
@@ -413,19 +450,21 @@ export default function NegotiationArenaView({
             status: top.status,
           };
         })()
-      : null);
+      : arenaBanner?.winner
+      ? { ...arenaBanner.winner, isSimulated: true }
+      : null;
 
   return (
     <section>
       <div className="step-action-bar">
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="step-kicker">Step 3 of 3 · Async Multi-Dealer Negotiation</div>
+          <div className="step-kicker">Step 3 of 3 · Real Async Dealer Negotiation</div>
           <h1 className="page-title" style={{ marginBottom: 2 }}>
             Negotiate Across Dealers
           </h1>
           <p className="page-subtitle">
-            Send OTD offers through your Gmail, automatically sync dealer replies in-thread without
-            copy/pasting, and pit competing quotes against each other.
+            Review your tailored Opening Offer for each dealer, send via Gmail, and sync real
+            dealer replies automatically in-thread.
           </p>
         </div>
 
@@ -441,26 +480,29 @@ export default function NegotiationArenaView({
             <option value="aggressive">Aggressive Strategy</option>
           </select>
 
-          <select
-            id="arena-rounds"
-            className="select responsive-select-sm"
-            value={maxRounds}
-            onChange={(e) => setMaxRounds(e.target.value)}
+          <button
+            id="btn-prepare-real-offers"
+            type="button"
+            className="btn btn-primary"
+            disabled={preparingReal || vehicles.length === 0}
+            onClick={handlePrepareRealOffers}
           >
-            <option value={2}>2 Rounds</option>
-            <option value={3}>3 Rounds</option>
-            <option value={4}>4 Rounds</option>
-            <option value={5}>5 Rounds</option>
-          </select>
+            <Mail size={15} />
+            {preparingReal
+              ? 'Drafting Offers…'
+              : `Draft Real Opening Offers (${vehicles.length})`}
+          </button>
 
           <button
             id="btn-run-autonomous"
-            className="btn btn-primary"
+            type="button"
+            className="btn btn-secondary"
+            title="Preview how a 4-round simulated negotiation might play out (does not email dealers)"
             disabled={running || vehicles.length === 0}
             onClick={handleRunAutonomous}
           >
-            <Zap size={15} />
-            {running ? 'Building Playbook…' : `Run Arena (${vehicles.length} Cars)`}
+            <Zap size={14} />
+            {running ? 'Simulating…' : 'Practice Sim'}
           </button>
         </div>
       </div>
@@ -603,6 +645,34 @@ export default function NegotiationArenaView({
         </div>
       )}
 
+      {hasSimulatedThreads && (
+        <div
+          role="alert"
+          className="alert-banner"
+          style={{
+            background: 'var(--amber-soft)',
+            color: 'var(--amber)',
+            border: '1px solid rgba(161, 92, 7, 0.28)',
+          }}
+        >
+          <span>
+            <strong>Practice Simulation Shown (No Emails Sent):</strong> These 4-round transcripts
+            were generated as a dry-run preview—the dealers have not been contacted yet. Switch to
+            clean <strong>Real Opening Offers</strong> to start your actual Round 1 via Gmail.
+          </span>
+          <button
+            id="btn-reset-sim-to-real"
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={preparingReal}
+            onClick={handlePrepareRealOffers}
+          >
+            <Mail size={13} />
+            {preparingReal ? 'Resetting…' : 'Switch All to Real Opening Offers'}
+          </button>
+        </div>
+      )}
+
       {outreachBanner && (
         <div role="alert" className={`alert-banner ${outreachBanner.type}`}>
           <span>{outreachBanner.text}</span>
@@ -624,23 +694,27 @@ export default function NegotiationArenaView({
                 marginBottom: 4,
               }}
             >
-              <Trophy size={14} /> Leading Negotiated OTD Deal
+              <Trophy size={14} />{' '}
+              {bestThread.isSimulated
+                ? 'Practice Simulation Forecast (Not Sent)'
+                : 'Leading Real Dealer OTD Quote'}
             </div>
             <h2>
               {bestThread.dealer_name} — {bestThread.vehicle_label}
             </h2>
             <p>
-              {arenaBanner?.summary ||
-                `Negotiated down from ${fmtMoney(bestThread.initial_otd)} OTD while cross-leveraging competing shortlist quotes.`}
+              {bestThread.isSimulated
+                ? arenaBanner?.summary || 'Simulated 4-round preview of expected dealer concessions.'
+                : `Negotiated down from ${fmtMoney(bestThread.initial_otd)} OTD based on real dealer replies.`}
             </p>
           </div>
           <div className="winner-figures">
             <div className="winner-stat">
-              <span>Winning OTD</span>
+              <span>{bestThread.isSimulated ? 'Projected OTD' : 'Best Real OTD'}</span>
               <strong>{fmtMoney(bestThread.final_otd)}</strong>
             </div>
             <div className="winner-stat">
-              <span>Total Saved</span>
+              <span>{bestThread.isSimulated ? 'Est. Savings' : 'Total Saved'}</span>
               <strong style={{ color: '#a7f3d0' }}>-{fmtMoney(bestThread.savings)}</strong>
             </div>
           </div>
@@ -660,8 +734,8 @@ export default function NegotiationArenaView({
             Ready to negotiate {vehicles.length} shortlisted car{vehicles.length === 1 ? '' : 's'}
           </h2>
           <p style={{ color: 'var(--ink-secondary)', maxWidth: 540, margin: '0 auto 20px' }}>
-            Start a real Live Dealer thread below (or tap <strong>Run Arena</strong> above to
-            simulate competing dealer offers first).
+            Tap <strong>Draft Real Opening Offers</strong> above to generate clean Round-1 OTD
+            emails for every shortlisted dealer—nothing is sent until you approve.
           </p>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
             {vehicles.map((v) => (
@@ -679,6 +753,7 @@ export default function NegotiationArenaView({
       ) : (
         <div className="arena-grid">
           {activeThreads.map((thread) => {
+            const isSimulated = thread.mode === 'autonomous_sim';
             const saved = Math.max(0, thread.initial_otd - thread.current_dealer_otd);
             const latestAgent = getLatestAgentMessage(thread);
             const currentEmail = dealerEmails[thread.id] ?? thread.dealer_email ?? '';
@@ -697,7 +772,12 @@ export default function NegotiationArenaView({
                   <div style={{ minWidth: 0 }}>
                     <h3 className="panel-title">{thread.dealer_name}</h3>
                     <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                      {thread.vehicle_label} · {thread.rounds_completed} round(s)
+                      {thread.vehicle_label} ·{' '}
+                      {isSimulated
+                        ? `Simulated ${thread.rounds_completed}-round preview`
+                        : thread.rounds_completed === 0
+                        ? 'Opening offer (not sent yet)'
+                        : `${thread.rounds_completed} real round${thread.rounds_completed === 1 ? '' : 's'}`}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -706,14 +786,12 @@ export default function NegotiationArenaView({
                         <Link2 size={11} /> Thread Linked
                       </span>
                     )}
-                    {saved > 0 && (
+                    {!isSimulated && saved > 0 && (
                       <span className="badge badge-green mono">
                         <TrendingDown size={12} /> -{fmtMoney(saved)}
                       </span>
                     )}
-                    <span className={`badge ${statusBadge(thread.status)}`}>
-                      {thread.status.replace('_', ' ')}
-                    </span>
+                    <span className={`badge ${statusBadge(thread)}`}>{statusLabel(thread)}</span>
                   </div>
                 </div>
 

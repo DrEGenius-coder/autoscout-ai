@@ -281,25 +281,7 @@ export default function App() {
 
     if (launchArena && newlySaved.length > 0) {
       const combinedPool = [...newlySaved, ...vehicles.filter((v) => !newlySaved.some((n) => n.id === v.id))];
-      const repairCredits = {};
-      Object.values(inspections).forEach((insp) => {
-        repairCredits[insp.vehicle_id] = Number(insp.estimated_repair_credit || 0);
-      });
-      const res = await api.runAutonomous({
-        vehicles: combinedPool,
-        tax_rate: profile.tax_rate ?? 0.075,
-        max_rounds: 4,
-        aggression: 'balanced',
-        repair_credits: repairCredits,
-      });
-      for (const neg of res.negotiations || []) {
-        const existing = negotiations.find((n) => n.vehicle_id === neg.vehicle_id);
-        await saveNegotiationDoc(u.uid, {
-          ...neg,
-          id: existing?.id,
-          outreach_log: existing?.outreach_log || [],
-        });
-      }
+      await handlePrepareRealOpeningOffers('balanced', newlySaved, combinedPool);
       setActiveTab('negotiation');
       window.scrollTo({ top: 0 });
     }
@@ -341,6 +323,56 @@ export default function App() {
     await clearAllVehiclesDocs(u.uid);
   }
 
+  async function handlePrepareRealOpeningOffers(aggression = 'balanced', targetList = null, allVehiclesPool = null) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    const pool = allVehiclesPool || vehicles;
+    const targets = targetList || vehicles;
+    for (const vehicle of targets) {
+      const others = pool.filter((v) => v.id !== vehicle.id);
+      const repairCredit = Number(inspections[vehicle.id]?.estimated_repair_credit || 0);
+      const plan = await api.createPlan({
+        vehicle,
+        competing_vehicles: others,
+        tax_rate: profile.tax_rate ?? 0.075,
+        repair_credit: repairCredit,
+        aggression,
+      });
+      const existing = negotiations.find((n) => n.vehicle_id === vehicle.id);
+      await saveNegotiationDoc(u.uid, {
+        id: existing?.id,
+        vehicle_id: vehicle.id,
+        vehicle_label: plan.vehicle_label,
+        dealer_name: plan.dealer_name,
+        dealer_email: existing?.dealer_email || plan.dealer_email || '',
+        dealer_phone: existing?.dealer_phone || plan.dealer_phone || '',
+        status: 'drafting',
+        mode: 'copilot',
+        initial_otd: plan.initial_otd,
+        current_dealer_otd: plan.initial_otd,
+        target_otd: plan.target_otd,
+        walk_away_otd: plan.walk_away_otd,
+        dealer_reserve_otd: plan.dealer_reserve_otd,
+        rounds_completed: 0,
+        savings_achieved: 0,
+        strategy_summary: plan.strategy_summary,
+        leverage_points: plan.leverage_points,
+        outreach_log: existing?.outreach_log || [],
+        messages: [
+          {
+            round: 1,
+            sender: 'agent',
+            action: 'opening_offer_draft',
+            offer_otd: plan.opening_otd,
+            rationale: plan.strategy_summary,
+            content: plan.opening_message,
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      });
+    }
+  }
+
   async function handleRunAutonomous({ maxRounds, aggression }) {
     const u = await ensureSignedIn();
     if (!u) return null;
@@ -350,7 +382,7 @@ export default function App() {
     });
     const res = await api.runAutonomous({
       vehicles,
-      tax_rate: profile.tax_rate ?? 0.0825,
+      tax_rate: profile.tax_rate ?? 0.075,
       max_rounds: maxRounds,
       aggression,
       repair_credits: repairCredits,
@@ -360,6 +392,8 @@ export default function App() {
       await saveNegotiationDoc(u.uid, {
         ...neg,
         id: existing?.id,
+        dealer_email: existing?.dealer_email || neg.dealer_email || '',
+        dealer_phone: existing?.dealer_phone || neg.dealer_phone || '',
         outreach_log: existing?.outreach_log || [],
       });
     }
@@ -367,49 +401,7 @@ export default function App() {
   }
 
   async function handleInitCopilotPlan(vehicle, aggression) {
-    const u = await ensureSignedIn();
-    if (!u) return;
-    const others = vehicles.filter((v) => v.id !== vehicle.id);
-    const repairCredit = Number(inspections[vehicle.id]?.estimated_repair_credit || 0);
-    const plan = await api.createPlan({
-      vehicle,
-      competing_vehicles: others,
-      tax_rate: profile.tax_rate ?? 0.0825,
-      repair_credit: repairCredit,
-      aggression,
-    });
-    const existing = negotiations.find((n) => n.vehicle_id === vehicle.id);
-    await saveNegotiationDoc(u.uid, {
-      id: existing?.id,
-      vehicle_id: vehicle.id,
-      vehicle_label: plan.vehicle_label,
-      dealer_name: plan.dealer_name,
-      dealer_email: plan.dealer_email,
-      dealer_phone: plan.dealer_phone,
-      status: 'active',
-      mode: 'copilot',
-      initial_otd: plan.initial_otd,
-      current_dealer_otd: plan.initial_otd,
-      target_otd: plan.target_otd,
-      walk_away_otd: plan.walk_away_otd,
-      dealer_reserve_otd: plan.dealer_reserve_otd,
-      rounds_completed: 0,
-      savings_achieved: 0,
-      strategy_summary: plan.strategy_summary,
-      leverage_points: plan.leverage_points,
-      outreach_log: existing?.outreach_log || [],
-      messages: [
-        {
-          round: 1,
-          sender: 'agent',
-          action: 'opening_anchor',
-          offer_otd: plan.opening_otd,
-          rationale: plan.strategy_summary,
-          content: plan.opening_message,
-          timestamp: new Date().toISOString(),
-        },
-      ],
-    });
+    await handlePrepareRealOpeningOffers(aggression, [vehicle], vehicles);
   }
 
   async function handleSubmitDealerReply(thread, dealerMessage, meta = {}) {
@@ -690,6 +682,7 @@ export default function App() {
             vehicles={vehicles}
             negotiations={negotiations}
             runtimeConfig={runtimeConfig}
+            onPrepareOpeningOffers={handlePrepareRealOpeningOffers}
             onRunAutonomous={handleRunAutonomous}
             onInitCopilotPlan={handleInitCopilotPlan}
             onSubmitDealerReply={handleSubmitDealerReply}
