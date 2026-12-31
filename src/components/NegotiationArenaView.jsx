@@ -25,6 +25,11 @@ import {
   Flame,
   Globe,
   ShieldCheck,
+  FileSearch,
+  Trash2,
+  Pencil,
+  Wallet,
+  Bell,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
 import {
@@ -41,6 +46,8 @@ import {
 import { getAccessToken, hasValidAccessToken, subscribeGmailAuth } from '../services/googleAuth';
 import ConfirmActionModal from './ConfirmActionModal';
 import WebFormAssistModal from './WebFormAssistModal';
+import QuoteAuditorModal from './QuoteAuditorModal';
+import ClosingWalletModal from './ClosingWalletModal';
 import GoogleAuthorizeButton from './GoogleAuthorizeButton';
 
 function statusBadge(thread) {
@@ -88,6 +95,7 @@ function getBidCountdown(thread) {
 
 export default function NegotiationArenaView({
   userEmail = '',
+  profile = {},
   vehicles,
   negotiations,
   runtimeConfig,
@@ -99,6 +107,11 @@ export default function NegotiationArenaView({
   onUpdateContact,
   onAutoHarvestEmails,
   onStageBeatTheLeader,
+  onSaveEditedDraft,
+  onDeleteNegotiation,
+  onStageNudge,
+  onStageAuditCounter,
+  onOpenInspection,
   onOpenSettings,
 }) {
   const [negotiationStyle, setNegotiationStyle] = useState('bumble_reverse_bid');
@@ -126,6 +139,12 @@ export default function NegotiationArenaView({
   const [showAllCards, setShowAllCards] = useState(false);
   const [webFormModal, setWebFormModal] = useState(null);
   const [savingWebForm, setSavingWebForm] = useState(false);
+  const [auditModalTarget, setAuditModalTarget] = useState(null);
+  const [closingWalletThread, setClosingWalletThread] = useState(null);
+  const [editingDraftId, setEditingDraftId] = useState('');
+  const [draftEditText, setDraftEditText] = useState('');
+  const [draftEditTargetOtd, setDraftEditTargetOtd] = useState('');
+  const [savingDraft, setSavingDraft] = useState(false);
   const [stagingBeatLeader, setStagingBeatLeader] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [executingOutreach, setExecutingOutreach] = useState(false);
@@ -894,6 +913,14 @@ export default function NegotiationArenaView({
             </button>
           )}
           <button
+            id="btn-open-quote-auditor"
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setAuditModalTarget({ thread: topBidThread || activeThreads[0] || null })}
+          >
+            <FileSearch size={13} /> Audit Quote
+          </button>
+          <button
             id="btn-toggle-arena-options"
             type="button"
             className="btn btn-secondary btn-sm"
@@ -1149,23 +1176,32 @@ export default function NegotiationArenaView({
               Down from {fmtMoney(topBidThread.initial_otd)} OTD across {realBidThreads.length}{' '}
               responding dealer{realBidThreads.length === 1 ? '' : 's'}.
             </p>
-            {beatLeaderChallengers.length > 0 && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
               <button
-                id="btn-beat-the-leader"
+                id="btn-open-closing-wallet-leader"
                 type="button"
                 className="btn btn-secondary btn-sm"
-                style={{ marginTop: 10 }}
-                disabled={stagingBeatLeader}
-                onClick={handleRunBeatTheLeader}
+                onClick={() => setClosingWalletThread(topBidThread)}
               >
-                <Flame size={13} />
-                {stagingBeatLeader
-                  ? 'Drafting Final Round…'
-                  : `Challenge ${beatLeaderChallengers.length} Other Dealer${
-                      beatLeaderChallengers.length === 1 ? '' : 's'
-                    } to Beat ${fmtMoney(topBidThread.current_dealer_otd)}`}
+                <Wallet size={13} /> Closing-Day Deal Wallet
               </button>
-            )}
+              {beatLeaderChallengers.length > 0 && (
+                <button
+                  id="btn-beat-the-leader"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={stagingBeatLeader}
+                  onClick={handleRunBeatTheLeader}
+                >
+                  <Flame size={13} />
+                  {stagingBeatLeader
+                    ? 'Drafting Final Round…'
+                    : `Challenge ${beatLeaderChallengers.length} Other Dealer${
+                        beatLeaderChallengers.length === 1 ? '' : 's'
+                      } to Beat ${fmtMoney(topBidThread.current_dealer_otd)}`}
+                </button>
+              )}
+            </div>
           </div>
           <div className="winner-figures">
             <div className="winner-stat">
@@ -1497,6 +1533,23 @@ export default function NegotiationArenaView({
 
                       <div className="tracker-row-actions">
                         <span className={`badge ${rowBadgeClass}`}>{rowBadgeText}</span>
+                        {countdown?.expired && onStageNudge && (
+                          <button
+                            id={`btn-nudge-${thread.id}`}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '3px 8px', fontSize: 11.5 }}
+                            onClick={async () => {
+                              await onStageNudge(thread);
+                              setOutreachBanner({
+                                type: 'success',
+                                text: `Drafted final 12-hour nudge for ${thread.dealer_name} — tap Send All Ready to fire!`,
+                              });
+                            }}
+                          >
+                            <Bell size={11} /> 12h Nudge
+                          </button>
+                        )}
                         <button
                           id={`btn-toggle-card-${thread.id}`}
                           type="button"
@@ -1514,6 +1567,19 @@ export default function NegotiationArenaView({
                             </>
                           )}
                         </button>
+                        {onDeleteNegotiation && (
+                          <button
+                            id={`btn-remove-thread-${thread.id}`}
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            title="Pass / Remove this dealer from tracker"
+                            aria-label={`Remove ${thread.dealer_name}`}
+                            style={{ padding: '4px 6px', color: 'var(--ink-muted)' }}
+                            onClick={() => onDeleteNegotiation(thread.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1703,6 +1769,81 @@ export default function NegotiationArenaView({
 
                     {latestAgent && (
                       <div className="outreach-bar">
+                        {editingDraftId === thread.id && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 8,
+                              padding: 10,
+                              borderRadius: 8,
+                              background: 'var(--bg-surface)',
+                              border: '1px solid var(--border-strong)',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: 12.5 }}>Edit Email Draft &amp; Target OTD</strong>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <label htmlFor={`edit-target-${thread.id}`} style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                                  Target OTD ($):
+                                </label>
+                                <input
+                                  id={`edit-target-${thread.id}`}
+                                  type="number"
+                                  className="input mono tracker-email-input"
+                                  style={{ width: 110 }}
+                                  value={draftEditTargetOtd}
+                                  onChange={(e) => setDraftEditTargetOtd(e.target.value)}
+                                />
+                              </div>
+                            </div>
+                            <textarea
+                              id={`edit-draft-text-${thread.id}`}
+                              className="textarea"
+                              rows={6}
+                              value={draftEditText}
+                              onChange={(e) => setDraftEditText(e.target.value)}
+                            />
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => setEditingDraftId('')}
+                                disabled={savingDraft}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                id={`btn-save-draft-edit-${thread.id}`}
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={savingDraft || !draftEditText.trim()}
+                                onClick={async () => {
+                                  setSavingDraft(true);
+                                  try {
+                                    await onSaveEditedDraft?.(
+                                      thread,
+                                      draftEditText,
+                                      draftEditTargetOtd ? Number(draftEditTargetOtd) : null
+                                    );
+                                    setEditingDraftId('');
+                                    setOutreachBanner({
+                                      type: 'success',
+                                      text: `Saved edited draft for ${thread.dealer_name}.`,
+                                    });
+                                  } catch (err) {
+                                    setOutreachBanner({ type: 'error', text: err.message });
+                                  } finally {
+                                    setSavingDraft(false);
+                                  }
+                                }}
+                              >
+                                <Check size={13} /> {savingDraft ? 'Saving…' : 'Save Draft'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         <div className="field-grid" style={{ gap: 8 }}>
                           <input
                             id={`email-${thread.id}`}
@@ -1734,18 +1875,48 @@ export default function NegotiationArenaView({
                           >
                             <Mail size={13} /> {isLinked ? 'Send Reply in Thread' : 'Send via Gmail'}
                           </button>
+                          {onSaveEditedDraft && editingDraftId !== thread.id && (
+                            <button
+                              id={`btn-edit-draft-${thread.id}`}
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                setEditingDraftId(thread.id);
+                                setDraftEditText(latestAgent.content || '');
+                                setDraftEditTargetOtd(String(thread.target_otd || ''));
+                              }}
+                            >
+                              <Pencil size={13} /> Edit Draft
+                            </button>
+                          )}
+                          <button
+                            id={`btn-audit-card-${thread.id}`}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setAuditModalTarget({ thread })}
+                          >
+                            <FileSearch size={13} /> Audit Quote
+                          </button>
+                          <button
+                            id={`btn-wallet-card-${thread.id}`}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setClosingWalletThread(thread)}
+                          >
+                            <Wallet size={13} /> Closing Wallet
+                          </button>
                           <button
                             id={`btn-gmail-draft-${thread.id}`}
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="btn btn-ghost btn-sm"
                             onClick={() => openOutreachConfirmation('gmail_draft', thread)}
                           >
-                            <FileEdit size={13} /> Save Draft
+                            <FileEdit size={13} /> Gmail Draft
                           </button>
                           <button
                             id={`btn-sync-thread-${thread.id}`}
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="btn btn-ghost btn-sm"
                             disabled={syncingThreadId === thread.id}
                             onClick={() => handleSyncCard(thread)}
                           >
@@ -1836,6 +2007,28 @@ export default function NegotiationArenaView({
         busy={savingWebForm}
         onMarkSent={handleMarkWebFormSent}
         onClose={() => setWebFormModal(null)}
+      />
+
+      <QuoteAuditorModal
+        open={Boolean(auditModalTarget)}
+        thread={auditModalTarget?.thread || null}
+        location={profile?.location || ''}
+        onInsertCounter={async (thread, auditRes) => {
+          await onStageAuditCounter?.(thread, auditRes);
+          setOutreachBanner({
+            type: 'success',
+            text: `Staged line-by-line strike-out counter for ${thread.dealer_name} — tap Send All Ready to fire!`,
+          });
+        }}
+        onClose={() => setAuditModalTarget(null)}
+      />
+
+      <ClosingWalletModal
+        open={Boolean(closingWalletThread)}
+        thread={closingWalletThread}
+        vehicle={closingWalletThread ? getVehicleForThread(closingWalletThread) : null}
+        onOpenInspection={onOpenInspection}
+        onClose={() => setClosingWalletThread(null)}
       />
     </section>
   );

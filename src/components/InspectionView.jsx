@@ -1,18 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ClipboardCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { ClipboardCheck, AlertTriangle, CheckCircle2, Send } from 'lucide-react';
 import { buildInspectionChecklist, computeInspectionSummary } from '../../lib/inspection';
 import { fmtMoney } from '../services/api';
 
-export default function InspectionView({ vehicles, inspections, onSaveInspection }) {
-  const [vehicleId, setVehicleId] = useState(vehicles[0]?.id || '');
+export default function InspectionView({
+  vehicles,
+  inspections,
+  initialVehicleId = '',
+  onSaveInspection,
+  onApplyRepairCredit,
+}) {
+  const [vehicleId, setVehicleId] = useState(initialVehicleId || vehicles[0]?.id || '');
   const [saving, setSaving] = useState(false);
+  const [sendingCredit, setSendingCredit] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if ((!vehicleId || !vehicles.some((v) => v.id === vehicleId)) && vehicles.length > 0) {
+    if (initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)) {
+      setVehicleId(initialVehicleId);
+    } else if ((!vehicleId || !vehicles.some((v) => v.id === vehicleId)) && vehicles.length > 0) {
       setVehicleId(vehicles[0].id);
     }
-  }, [vehicles, vehicleId]);
+  }, [vehicles, vehicleId, initialVehicleId]);
 
   const currentVehicle = vehicles.find((v) => v.id === vehicleId) || null;
   const savedInspection = inspections[vehicleId] || null;
@@ -24,6 +33,7 @@ export default function InspectionView({ vehicles, inspections, onSaveInspection
   }, [savedInspection, currentVehicle]);
 
   const summary = useMemo(() => computeInspectionSummary(checklist), [checklist]);
+  const flaggedItems = useMemo(() => checklist.filter((i) => i.issue_found), [checklist]);
 
   async function toggleField(itemId, field) {
     if (!currentVehicle) return;
@@ -52,13 +62,26 @@ export default function InspectionView({ vehicles, inspections, onSaveInspection
     }
   }
 
+  async function handleSendRepairCredit() {
+    if (!currentVehicle || !onApplyRepairCredit || summary.estimated_repair_credit <= 0) return;
+    setSendingCredit(true);
+    setError('');
+    try {
+      await onApplyRepairCredit(currentVehicle, summary.estimated_repair_credit, flaggedItems);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSendingCredit(false);
+    }
+  }
+
   if (vehicles.length === 0) {
     return (
       <section className="panel panel-pad">
         <h1 className="page-title">Pre-Purchase Inspection &amp; Repair Credit Tracker</h1>
         <p className="page-subtitle">
-          Add a vehicle to your shortlist first (or load sample listings on the Shortlist tab) to generate
-          its powertrain-specific pre-purchase inspection checklist.
+          Add a vehicle to your shortlist first to generate its powertrain-specific pre-purchase
+          inspection checklist.
         </p>
       </section>
     );
@@ -76,8 +99,8 @@ export default function InspectionView({ vehicles, inspections, onSaveInspection
         <div>
           <h1 className="page-title">Pre-Purchase Inspection &amp; Repair Credit Tracker</h1>
           <p className="page-subtitle">
-            Walk through powertrain-specific test drive and mechanical checks. Flagged defects
-            automatically total into a repair credit that feeds into the Negotiation Arena.
+            Walk through powertrain-specific test drive and mechanical checks. Flagged defects total
+            into a repair credit you can send straight to the dealer as a counter-offer.
           </p>
         </div>
 
@@ -127,12 +150,32 @@ export default function InspectionView({ vehicles, inspections, onSaveInspection
           marginBottom: 20,
           background: summary.dealbreakers_found > 0 ? 'var(--danger-soft)' : 'var(--accent-soft)',
           color: summary.dealbreakers_found > 0 ? 'var(--danger)' : 'var(--accent)',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
         }}
       >
-        {summary.dealbreakers_found > 0 ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
-        <div>
-          <strong>Inspector Verdict:</strong> {summary.recommendation}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 200 }}>
+          {summary.dealbreakers_found > 0 ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+          <div>
+            <strong>Inspector Verdict:</strong> {summary.recommendation}
+          </div>
         </div>
+        {summary.estimated_repair_credit > 0 && onApplyRepairCredit && (
+          <button
+            id="btn-send-repair-credit"
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={sendingCredit}
+            onClick={handleSendRepairCredit}
+          >
+            <Send size={13} />
+            {sendingCredit
+              ? 'Drafting Counter…'
+              : `Send ${fmtMoney(summary.estimated_repair_credit)} Repair Credit Counter`}
+          </button>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

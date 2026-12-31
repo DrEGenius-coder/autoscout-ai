@@ -23,6 +23,8 @@ import {
 import { parseListingText, scrapeListingUrl } from './lib/scraper.js';
 import { findListingsForModels, parseHighlightedModel } from './lib/finder.js';
 import { harvestDealersBatch } from './lib/dealerHarvester.js';
+import { auditDealerQuote } from './lib/quoteAuditor.js';
+import { calculateTradeInBreakEven, getStateAutoRules } from './lib/stateRules.js';
 import { runAgentTurn } from './lib/agent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -204,6 +206,40 @@ app.post('/api/dealers/harvest', async (req, res) => {
   } catch (err) {
     return res.status(500).json({ error: err.message, results: [] });
   }
+});
+
+// ---------------- Buyer's Order Line-Item Quote Auditor & State Rules ----------------
+
+app.post('/api/audit-quote', (req, res) => {
+  const {
+    quote_text = '',
+    location = '',
+    vehicle_label = 'vehicle',
+    dealer_name = 'Sales Team',
+    target_otd = null,
+  } = req.body || {};
+  if (!String(quote_text || '').trim()) {
+    return res.status(400).json({ error: 'Paste a dealer quote or buyer’s order breakdown first.' });
+  }
+  return res.json(
+    auditDealerQuote({
+      quoteText: quote_text,
+      stateOrLocation: location,
+      vehicleLabel: vehicle_label,
+      dealerName: dealer_name,
+      targetOtd: target_otd,
+    })
+  );
+});
+
+app.get('/api/state-rules', (req, res) => {
+  const loc = String(req.query.location || req.query.state || '').trim();
+  const cashOffer = Number(req.query.cash_offer || 0);
+  const rules = getStateAutoRules(loc);
+  return res.json({
+    rules,
+    trade_in_breakeven: cashOffer > 0 ? calculateTradeInBreakEven({ cashOffer, stateOrLocation: loc }) : null,
+  });
 });
 
 // ---------------- Autonomous & Live Copilot Negotiation ----------------

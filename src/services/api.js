@@ -35,6 +35,10 @@ export const api = {
     request('/find-listings', { method: 'POST', body: JSON.stringify(payload) }),
   harvestDealers: (payload) =>
     request('/dealers/harvest', { method: 'POST', body: JSON.stringify(payload) }),
+  auditQuote: (payload) =>
+    request('/audit-quote', { method: 'POST', body: JSON.stringify(payload) }),
+  getStateRules: (location = '') =>
+    request(`/state-rules?location=${encodeURIComponent(location)}`),
   analyzeListing: (payload) =>
     request('/analyze', { method: 'POST', body: JSON.stringify(payload) }),
   compare: (payload) =>

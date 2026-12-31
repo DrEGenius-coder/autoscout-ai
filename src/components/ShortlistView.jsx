@@ -147,6 +147,7 @@ export default function ShortlistView({
             location: res.resolved_location.label,
             budget_max: Number(searchBudget),
             max_mileage: Number(searchMileage),
+            ...(res.state_rules?.code ? { tax_rate: res.state_rules.tax_rate } : {}),
           }).catch(() => {});
         }
       } catch (err) {

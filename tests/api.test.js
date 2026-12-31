@@ -380,6 +380,102 @@ test('Craigslist body extraction & Private-Party fraud shield detect title-jumpi
   assert.ok(/Pre-Purchase Inspection/i.test(privPlan.opening_message));
 });
 
+import { calculateTradeInBreakEven, getStateAutoRules } from '../lib/stateRules.js';
+import { auditDealerQuote } from '../lib/quoteAuditor.js';
+
+test('stateRules resolves GA TAVT, CA $85 doc cap, OR 0% tax, and exact Trade-In Break-Even', () => {
+  const ga = getStateAutoRules('Atlanta, GA (30306)');
+  assert.equal(ga.code, 'GA');
+  assert.equal(ga.tax_rate, 0.07);
+  assert.equal(ga.trade_in_credit, true);
+
+  const ca = getStateAutoRules('San Jose, CA');
+  assert.equal(ca.doc_fee_cap, 85);
+  assert.equal(ca.trade_in_credit, false);
+
+  const orRules = getStateAutoRules('Portland, OR');
+  assert.equal(orRules.tax_rate, 0);
+
+  const gaTrade = calculateTradeInBreakEven({ cashOffer: 34000, stateOrLocation: 'Atlanta, GA (30306)' });
+  assert.equal(gaTrade.dealer_breakeven_offer, 31776);
+  assert.equal(gaTrade.tax_credit_value, 2224);
+
+  const caTrade = calculateTradeInBreakEven({ cashOffer: 34000, stateOrLocation: 'San Jose, CA' });
+  assert.equal(caTrade.dealer_breakeven_offer, 34000);
+  assert.equal(caTrade.tax_credit_value, 0);
+});
+
+test('Live market-comp calibration adjusts Fair Value & Target OTD to real local market and flags illegal doc fees', () => {
+  const calibrated = analyzeListing({
+    year: 2022,
+    make: 'Volkswagen',
+    model: 'GTI',
+    trim: 'Autobahn',
+    asking_price: 29200,
+    mileage: 26000,
+    location: 'Atlanta, GA',
+    market_comp_mid: 29500,
+  });
+  assert.equal(calibrated.market_calibrated, true);
+  assert.ok(calibrated.otd_breakdown.target_otd >= Math.round(calibrated.otd_breakdown.estimated_otd * 0.88));
+
+  const illegalCaDoc = analyzeListing({
+    year: 2022,
+    make: 'Honda',
+    model: 'Civic',
+    asking_price: 23000,
+    mileage: 30000,
+    location: 'Los Angeles, CA',
+    doc_fee: 699,
+  });
+  assert.ok(illegalCaDoc.red_flags.some((f) => /Statutory Cap/i.test(f.title)));
+});
+
+test('auditDealerQuote exposes junk add-ons, tax overcharges, doc-fee violations, and drafts strike-out counter', () => {
+  const quote = `
+    Selling Price: $26,900
+    Dealer Doc Fee: $699
+    Appearance Protection Package: $1,495
+    Reconditioning Fee: $1,295
+    Nitrogen & VIN Etch: $598
+    Sales Tax: $2,750
+    Title & Registration: $385
+    Total Out-The-Door: $34,122
+  `;
+  const res = auditDealerQuote({
+    quoteText: quote,
+    stateOrLocation: 'San Jose, CA',
+    vehicleLabel: '2022 Mazda CX-50 Turbo',
+    dealerName: 'Bay Area Mazda',
+  });
+  assert.equal(res.summary.junk_addons, 1495 + 1295 + 598);
+  assert.equal(res.summary.doc_excess, 699 - 85);
+  assert.ok(res.summary.tax_overcharge > 0);
+  assert.ok(res.warnings.some((w) => /Legal Cap/i.test(w.title)));
+  assert.ok(res.strike_out_reply.includes('Remove Appearance Protection Package'));
+  assert.ok(res.strike_out_reply.includes('$85 legal cap'));
+});
+
+test('TCO model-specific lookup produces higher maintenance & insurance for BMW X3 than Toyota Corolla', () => {
+  const bmw = calculateTcoAndLoan({
+    purchase_price: 29000,
+    make: 'BMW',
+    model: 'X3',
+    use_model_defaults: true,
+    ownership_years: 5,
+  });
+  const corolla = calculateTcoAndLoan({
+    purchase_price: 29000,
+    make: 'Toyota',
+    model: 'Corolla',
+    use_model_defaults: true,
+    ownership_years: 5,
+  });
+  assert.ok(bmw.tco.breakdown.maintenance_and_repairs > corolla.tco.breakdown.maintenance_and_repairs * 2);
+  assert.ok(bmw.tco.breakdown.insurance > corolla.tco.breakdown.insurance);
+});
+
+
 
 
 

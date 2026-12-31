@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   Car,
@@ -30,6 +30,7 @@ import {
   clearChatMessagesDocs,
   DEFAULT_PROFILE,
   deleteConsideredModelDoc,
+  deleteNegotiationDoc,
   deleteVehicleDoc,
   saveConsideredModelDoc,
   saveInspectionDoc,
@@ -59,12 +60,15 @@ const TABS = [
 export default function App() {
   const [activeTab, setActiveTab] = useState('concierge');
   const [toolsSubTab, setToolsSubTab] = useState('tco');
+  const [inspectionVehicleId, setInspectionVehicleId] = useState('');
   const [guideTarget, setGuideTarget] = useState(null);
   const [autoFindSignal, setAutoFindSignal] = useState(0);
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState('');
   const [showOpenInBrowser, setShowOpenInBrowser] = useState(isEmbeddedIframe());
+  const userClickedTabRef = useRef(false);
+  const didSmartResumeRef = useRef(false);
 
   const [profile, setProfile] = useState(DEFAULT_PROFILE);
   const [consideredModels, setConsideredModels] = useState([]);
@@ -125,6 +129,13 @@ export default function App() {
       unsubAuth();
     };
   }, []);
+
+  useEffect(() => {
+    if (!didSmartResumeRef.current && !userClickedTabRef.current && negotiations.length > 0) {
+      didSmartResumeRef.current = true;
+      setActiveTab('negotiation');
+    }
+  }, [negotiations.length]);
 
   useEffect(() => {
     if (!vehicles.length) {
@@ -338,7 +349,7 @@ export default function App() {
   async function handleDeleteVehicle(vehicleId) {
     const u = await ensureSignedIn();
     if (!u) return;
-    await deleteVehicleDoc(vehicleId);
+    await deleteVehicleDoc(vehicleId, u.uid);
   }
 
   async function handleClearShortlist() {
@@ -606,6 +617,142 @@ export default function App() {
     return staged;
   }
 
+  async function handleDeleteNegotiation(threadId) {
+    const u = await ensureSignedIn();
+    if (!u || !threadId) return;
+    await deleteNegotiationDoc(threadId);
+  }
+
+  async function handleSaveEditedDraft(thread, newContent, newTargetOtd = null) {
+    const u = await ensureSignedIn();
+    if (!u || !thread) return thread;
+    const msgs = [...(thread.messages || [])];
+    let lastAgentIdx = -1;
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (msgs[i].sender === 'agent') {
+        lastAgentIdx = i;
+        break;
+      }
+    }
+    if (lastAgentIdx >= 0) {
+      msgs[lastAgentIdx] = {
+        ...msgs[lastAgentIdx],
+        content: String(newContent || '').trim() || msgs[lastAgentIdx].content,
+        ...(newTargetOtd && Number(newTargetOtd) > 0 ? { offer_otd: Math.round(Number(newTargetOtd)) } : {}),
+        timestamp: new Date().toISOString(),
+      };
+    }
+    return await saveNegotiationDoc(u.uid, {
+      ...thread,
+      ...(newTargetOtd && Number(newTargetOtd) > 0 ? { target_otd: Math.round(Number(newTargetOtd)) } : {}),
+      messages: msgs.slice(-60),
+    });
+  }
+
+  async function handleStageNudge(thread) {
+    const u = await ensureSignedIn();
+    if (!u || !thread) return thread;
+    const nextRound = Math.max(1, Number(thread.rounds_completed || 0)) + 1;
+    const targetStr = `$${Math.round(Number(thread.target_otd || thread.current_dealer_otd)).toLocaleString()}`;
+    const nudgeText = `Hi ${thread.dealer_name},\n\nFollowing up on my 24-hour Out-The-Door bid request for the ${thread.vehicle_label}. I am finalizing my decision in the next 12 hours and moving forward with the lowest clean written OTD quote.\n\nIf you want a shot at earning my deposit, please reply by email with your best itemized OTD number (targeting ~${targetStr} OTD, $0 add-ons) within 12 hours. Otherwise I'll close with a competing store — thanks!`;
+    const nextMessages = [
+      ...(thread.messages || []),
+      {
+        round: nextRound,
+        sender: 'agent',
+        action: 'final_12h_nudge',
+        offer_otd: thread.target_otd,
+        bid_window_hours: 12,
+        rationale: '24-hour Reverse-Bid window expired without a dealer quote — sending final 12-hour FOMO nudge.',
+        content: nudgeText,
+        timestamp: new Date().toISOString(),
+      },
+    ];
+    return await saveNegotiationDoc(u.uid, {
+      ...thread,
+      status: 'countered',
+      messages: nextMessages.slice(-60),
+    });
+  }
+
+  async function handleStageAuditCounter(thread, auditRes) {
+    const u = await ensureSignedIn();
+    if (!u || !thread || !auditRes?.strike_out_reply) return thread;
+    const nextRound = Math.max(1, Number(thread.rounds_completed || 0)) + 1;
+    const quoted = Number(auditRes.summary?.quoted_otd || 0);
+    const cleanTarget = Number(auditRes.summary?.clean_otd || thread.target_otd);
+    const nextMessages = [
+      ...(thread.messages || []),
+      {
+        round: nextRound,
+        sender: 'agent',
+        action: 'quote_audit_strikeout',
+        offer_otd: cleanTarget,
+        rationale: `Buyer's Order Audit exposed $${Number(auditRes.summary?.total_savings_found || 0).toLocaleString()} in removable junk add-ons / fee excess.`,
+        content: auditRes.strike_out_reply,
+        timestamp: new Date().toISOString(),
+      },
+    ];
+    return await saveNegotiationDoc(u.uid, {
+      ...thread,
+      ...(quoted > 0 ? { current_dealer_otd: quoted } : {}),
+      status: 'countered',
+      messages: nextMessages.slice(-60),
+    });
+  }
+
+  async function handleApplyRepairCredit(vehicle, repairCredit, flaggedItems = []) {
+    const u = await ensureSignedIn();
+    if (!u || !vehicle || !repairCredit) return;
+    let thread = negotiations.find((n) => n.vehicle_id === vehicle.id);
+    if (!thread) {
+      await handlePrepareRealOpeningOffers('balanced', [vehicle], vehicles, 'bumble_reverse_bid', 24);
+      thread = negotiations.find((n) => n.vehicle_id === vehicle.id);
+    }
+    if (!thread) {
+      userClickedTabRef.current = true;
+      setActiveTab('negotiation');
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    const baseOtd = Number(thread.current_dealer_otd || thread.initial_otd || 0);
+    const revisedOtd = Math.max(1000, Math.round((baseOtd - Number(repairCredit)) / 50) * 50);
+    const bulletLines = flaggedItems
+      .slice(0, 6)
+      .map((i) => `• ${i.item}${i.repair_credit > 0 ? ` (~$${Number(i.repair_credit).toLocaleString()})` : ''}`)
+      .join('\n');
+    const msg = `Hi ${thread.dealer_name},\n\nFollowing our pre-purchase inspection of the ${thread.vehicle_label}, the inspection identified ${flaggedItems.length} item${flaggedItems.length === 1 ? '' : 's'} needing immediate attention (~$${Number(repairCredit).toLocaleString()} total):\n\n${bulletLines}\n\nI'm still ready to close today if we apply a $${Number(repairCredit).toLocaleString()} repair credit, bringing our written Out-The-Door total to $${revisedOtd.toLocaleString()} OTD (or if your shop fixes these items in writing prior to delivery). Please confirm by email.`;
+    const nextRound = Math.max(1, Number(thread.rounds_completed || 0)) + 1;
+    await saveNegotiationDoc(u.uid, {
+      ...thread,
+      target_otd: Math.min(thread.target_otd, revisedOtd),
+      status: 'countered',
+      messages: [
+        ...(thread.messages || []),
+        {
+          round: nextRound,
+          sender: 'agent',
+          action: 'ppi_repair_credit_counter',
+          offer_otd: revisedOtd,
+          rationale: `Applied $${Number(repairCredit).toLocaleString()} Pre-Purchase Inspection repair credit from ${flaggedItems.length} flagged defect(s).`,
+          content: msg,
+          timestamp: new Date().toISOString(),
+        },
+      ].slice(-60),
+    });
+    userClickedTabRef.current = true;
+    setActiveTab('negotiation');
+    window.scrollTo({ top: 0 });
+  }
+
+  function handleOpenInspectionForVehicle(vehicleId) {
+    setInspectionVehicleId(vehicleId || '');
+    userClickedTabRef.current = true;
+    setToolsSubTab('inspection');
+    setActiveTab('tools');
+    window.scrollTo({ top: 0 });
+  }
+
   async function handleSaveInspection(inspectionPayload) {
     const u = await ensureSignedIn();
     if (!u) return;
@@ -681,6 +828,7 @@ export default function App() {
                   id={`tab-${tab.id}`}
                   className={`nav-tab ${activeTab === tab.id ? 'active' : ''}`}
                   onClick={() => {
+                    userClickedTabRef.current = true;
                     setActiveTab(tab.id);
                     window.scrollTo({ top: 0 });
                   }}
@@ -797,6 +945,7 @@ export default function App() {
         {activeTab === 'negotiation' && (
           <NegotiationArenaView
             userEmail={user?.email || ''}
+            profile={profile}
             vehicles={vehicles}
             negotiations={negotiations}
             runtimeConfig={runtimeConfig}
@@ -808,6 +957,11 @@ export default function App() {
             onUpdateContact={handleUpdateNegotiationContact}
             onAutoHarvestEmails={handleAutoHarvestEmails}
             onStageBeatTheLeader={handleStageBeatTheLeader}
+            onSaveEditedDraft={handleSaveEditedDraft}
+            onDeleteNegotiation={handleDeleteNegotiation}
+            onStageNudge={handleStageNudge}
+            onStageAuditCounter={handleStageAuditCounter}
+            onOpenInspection={handleOpenInspectionForVehicle}
             onOpenSettings={() => setSettingsOpen(true)}
           />
         )}
@@ -821,7 +975,7 @@ export default function App() {
                 className={`seg-btn ${toolsSubTab === 'tco' ? 'active' : ''}`}
                 onClick={() => setToolsSubTab('tco')}
               >
-                <Calculator size={14} /> 5-Year TCO &amp; Loan
+                <Calculator size={14} /> 5-Year TCO &amp; Trade-In
               </button>
               <button
                 id="subtab-tools-inspect"
@@ -834,12 +988,14 @@ export default function App() {
             </div>
 
             {toolsSubTab === 'tco' ? (
-              <TcoLabView vehicles={vehicles} profile={profile} />
+              <TcoLabView vehicles={vehicles} negotiations={negotiations} profile={profile} />
             ) : (
               <InspectionView
                 vehicles={vehicles}
                 inspections={inspections}
+                initialVehicleId={inspectionVehicleId}
                 onSaveInspection={handleSaveInspection}
+                onApplyRepairCredit={handleApplyRepairCredit}
               />
             )}
           </div>

@@ -218,10 +218,31 @@ export async function saveVehicleDoc(uid, vehicle) {
   }
 }
 
-export async function deleteVehicleDoc(id) {
+export async function deleteVehicleDoc(id, uid = '') {
   const path = `vehicles/${id}`;
   try {
-    await deleteDoc(doc(db, 'vehicles', id));
+    if (uid) {
+      const [negSnap, inspSnap] = await Promise.all([
+        getDocs(query(collection(db, 'negotiations'), where('ownerId', '==', uid), where('vehicle_id', '==', id))),
+        getDocs(query(collection(db, 'inspections'), where('ownerId', '==', uid), where('vehicle_id', '==', id))),
+      ]);
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'vehicles', id));
+      negSnap.docs.forEach((d) => batch.delete(d.ref));
+      inspSnap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    } else {
+      await deleteDoc(doc(db, 'vehicles', id));
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteNegotiationDoc(id) {
+  const path = `negotiations/${id}`;
+  try {
+    await deleteDoc(doc(db, 'negotiations', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -229,13 +250,15 @@ export async function deleteVehicleDoc(id) {
 
 export async function clearAllVehiclesDocs(uid) {
   try {
-    const [vehSnap, negSnap] = await Promise.all([
+    const [vehSnap, negSnap, inspSnap] = await Promise.all([
       getDocs(query(collection(db, 'vehicles'), where('ownerId', '==', uid))),
       getDocs(query(collection(db, 'negotiations'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'inspections'), where('ownerId', '==', uid))),
     ]);
     const batch = writeBatch(db);
     vehSnap.docs.forEach((d) => batch.delete(d.ref));
     negSnap.docs.forEach((d) => batch.delete(d.ref));
+    inspSnap.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, 'vehicles');
