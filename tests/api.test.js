@@ -155,3 +155,21 @@ test('getModelGuide returns Trim Level Breakdown, Safety Awards, and Major Exper
   assert.ok(rav4.trim_guide.some((t) => t.recommended === true));
 });
 
+import { runAgentTurn } from '../lib/agent.js';
+
+test('concierge understands sporty Mazda + Macan GTS handling prompt and surfaces Mazdas & handling rivals', async () => {
+  const res = await runAgentTurn({
+    message:
+      "I test drove a Mazda I liked that was kinda sporty. I am moving from a Macan GTS and while I'm not looking for that level - handling is important",
+    profile: { budget_max: 28000, body_styles: ['compact_suv', 'sedan'], fuel_types: ['hybrid', 'gas'] },
+  });
+  const names = (res.suggested_models || []).map((m) => `${m.make} ${m.model}`);
+  assert.ok(names.some((n) => n.startsWith('Mazda ')), `Expected Mazda picks, got: ${names.join(', ')}`);
+  assert.ok(
+    names.some((n) => ['Acura RDX', 'BMW X3', 'Genesis GV70'].includes(n)),
+    `Expected sharp-handling Macan alternatives, got: ${names.join(', ')}`
+  );
+  assert.ok(!names.includes('Toyota Camry'), 'Should not suggest Toyota Camry for a sporty Mazda/Macan prompt');
+});
+
+

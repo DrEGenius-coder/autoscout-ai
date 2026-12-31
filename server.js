@@ -317,6 +317,7 @@ app.post('/api/chat', async (req, res) => {
     history = [],
     profile = {},
     vehicles = [],
+    considered_models = [],
     gemini_api_key = '',
     gemini_model = 'gemini-2.5-flash',
   } = req.body || {};
@@ -329,6 +330,7 @@ app.post('/api/chat', async (req, res) => {
     history,
     profile,
     vehicles,
+    consideredModels: considered_models,
     geminiApiKey: effectiveKey,
     geminiModel: gemini_model,
   });

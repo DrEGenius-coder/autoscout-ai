@@ -478,6 +478,7 @@ export default function App() {
       history: chatMessages.slice(-10),
       profile,
       vehicles,
+      considered_models: consideredModels,
       gemini_api_key: runtimeConfig.geminiApiKey,
       gemini_model: runtimeConfig.geminiModel,
     });
