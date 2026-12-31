@@ -32,6 +32,7 @@ import {
   deleteConsideredModelDoc,
   deleteNegotiationDoc,
   deleteVehicleDoc,
+  patchNegotiationDoc,
   saveConsideredModelDoc,
   saveInspectionDoc,
   saveNegotiationDoc,
@@ -450,11 +451,18 @@ export default function App() {
         (nextEmail && nextEmail !== (thread.dealer_email || '')) ||
         (nextPhone && nextPhone !== (thread.dealer_phone || ''))
       ) {
-        await saveNegotiationDoc(u.uid, {
-          ...thread,
-          dealer_email: nextEmail,
-          dealer_phone: nextPhone,
-        });
+        if (thread.id) {
+          await patchNegotiationDoc(thread.id, {
+            dealer_email: nextEmail,
+            dealer_phone: nextPhone,
+          });
+        } else {
+          await saveNegotiationDoc(u.uid, {
+            ...thread,
+            dealer_email: nextEmail,
+            dealer_phone: nextPhone,
+          });
+        }
       }
     }
     return metaByThreadId;
@@ -568,16 +576,37 @@ export default function App() {
   async function handleRecordOutreach(thread, entry, extraUpdates = {}) {
     const u = await ensureSignedIn();
     if (!u) return thread;
+    const nextLog = [...(thread.outreach_log || []), entry].slice(-60);
+    if (thread?.id) {
+      const patched = await patchNegotiationDoc(thread.id, {
+        ...extraUpdates,
+        outreach_log: nextLog,
+      });
+      return {
+        ...thread,
+        ...extraUpdates,
+        outreach_log: nextLog,
+        updatedAt: patched?.updatedAt || new Date().toISOString(),
+      };
+    }
     return await saveNegotiationDoc(u.uid, {
       ...thread,
       ...extraUpdates,
-      outreach_log: [...(thread.outreach_log || []), entry].slice(-60),
+      outreach_log: nextLog,
     });
   }
 
   async function handleUpdateNegotiationContact(thread, updates) {
     const u = await ensureSignedIn();
     if (!u) return thread;
+    if (thread?.id) {
+      const patched = await patchNegotiationDoc(thread.id, updates);
+      return {
+        ...thread,
+        ...updates,
+        updatedAt: patched?.updatedAt || new Date().toISOString(),
+      };
+    }
     return await saveNegotiationDoc(u.uid, {
       ...thread,
       ...updates,

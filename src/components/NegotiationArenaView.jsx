@@ -68,9 +68,100 @@ function statusLabel(thread) {
   return String(thread.status || 'active').replace('_', ' ');
 }
 
+const BOUNCE_HISTORY_RE =
+  /\b(mailer-daemon|address not found|550\s*5\.1\.1|550\s*5\.4\.1|delivery status notification|undeliverable|message not delivered|wasn't delivered to|mailbox unavailable|user unknown|recipient address rejected)\b/i;
+
+const AUTO_ACK_HISTORY_RE =
+  /\b(thank you for (?:contacting|reaching out|your inquiry)|we (?:have )?received your (?:inquiry|message|request)|auto(?:mated|matic) (?:response|reply|message|email)|representative will|specialist will|be in touch shortly|out of (?:the )?office)\b/i;
+
+/** Inspect outreach_log & messages to detect sent count, bounced addresses, CRM auto-acks, and already-sent drafts. */
+function analyzeThreadOutreach(thread, currentEmailRaw = '') {
+  const log = Array.isArray(thread?.outreach_log) ? thread.outreach_log : [];
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : [];
+
+  let sentCount = 0;
+  let lastSentIdx = -1;
+  let lastSentEntry = null;
+  let lastBounceIdx = -1;
+
+  for (let i = 0; i < log.length; i += 1) {
+    const e = log[i];
+    if (
+      (e?.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
+      e?.channel === 'webform'
+    ) {
+      sentCount += 1;
+      lastSentIdx = i;
+      lastSentEntry = e;
+    } else if (e?.action === 'bounced') {
+      lastBounceIdx = i;
+    }
+  }
+
+  const lastSentEmail = String(
+    lastSentEntry?.channel === 'gmail' ? lastSentEntry.recipient || '' : ''
+  )
+    .trim()
+    .toLowerCase();
+  const currentEmailLow = String(currentEmailRaw || thread?.dealer_email || '')
+    .trim()
+    .toLowerCase();
+  const emailChangedSinceSend = Boolean(
+    lastSentEmail && currentEmailLow && currentEmailLow !== lastSentEmail
+  );
+
+  const dealerMsgs = msgs.filter((m) => m?.sender === 'dealer');
+  const lastDealerMsg = dealerMsgs[dealerMsgs.length - 1] || null;
+  const lastDealerContent = String(lastDealerMsg?.content || '');
+
+  const hasLoggedBounce = lastBounceIdx >= 0 && lastBounceIdx >= lastSentIdx && !emailChangedSinceSend;
+  const hasHistoryBounce = Boolean(
+    lastDealerMsg && BOUNCE_HISTORY_RE.test(lastDealerContent) && !emailChangedSinceSend
+  );
+  const isBounced = hasLoggedBounce || hasHistoryBounce;
+
+  const hasAutoAckOnly =
+    lastSentIdx >= 0 &&
+    log.some((e, idx) => idx > lastSentIdx && e?.action === 'auto_reply_ignored') &&
+    !log.some((e, idx) => idx > lastSentIdx && e?.action === 'reply_synced');
+
+  const hasRealPriceInLastDealer = /\$\s*(?:[1-9]\d,\d{3}|[1-9]\d{4})\b/.test(lastDealerContent);
+  const looksLikeAutoAckHistory = Boolean(
+    thread?.status === 'countered' &&
+      !isBounced &&
+      lastDealerMsg &&
+      !hasRealPriceInLastDealer &&
+      AUTO_ACK_HISTORY_RE.test(lastDealerContent)
+  );
+
+  const agentMsgs = msgs.filter((m) => m?.sender === 'agent');
+  const latestAgent = agentMsgs[agentMsgs.length - 1] || null;
+  const lastAgentMs = latestAgent?.timestamp ? Date.parse(latestAgent.timestamp) : 0;
+  const lastSentMs = lastSentEntry?.timestamp ? Date.parse(lastSentEntry.timestamp) : 0;
+  const alreadySentCurrentDraft = Boolean(
+    thread?.status === 'drafting' &&
+      sentCount > 0 &&
+      !isBounced &&
+      !emailChangedSinceSend &&
+      Number.isFinite(lastSentMs) &&
+      lastSentMs > 0 &&
+      (!Number.isFinite(lastAgentMs) || lastSentMs >= lastAgentMs)
+  );
+
+  return {
+    sentCount,
+    lastSentEmail,
+    emailChangedSinceSend,
+    isBounced,
+    hasAutoAckOnly,
+    looksLikeAutoAckHistory,
+    alreadySentCurrentDraft,
+  };
+}
+
 /** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail or Web-Form entry. */
-function getBidCountdown(thread) {
-  if (thread.mode === 'autonomous_sim' || thread.status !== 'active') return null;
+function getBidCountdown(thread, forceActive = false) {
+  if (thread.mode === 'autonomous_sim' || (!forceActive && thread.status !== 'active')) return null;
   const sentEntries = (thread.outreach_log || []).filter(
     (e) =>
       ((e.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
@@ -129,6 +220,7 @@ export default function NegotiationArenaView({
   const [syncingThreadId, setSyncingThreadId] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState('');
   const [freshCounterIds, setFreshCounterIds] = useState({});
+  const [recentlySentIds, setRecentlySentIds] = useState({});
   const [harvestingEmails, setHarvestingEmails] = useState(false);
   const [harvestMeta, setHarvestMeta] = useState({});
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -171,9 +263,18 @@ export default function NegotiationArenaView({
     return (dealerEmails[thread.id] ?? thread.dealer_email ?? '').trim();
   }
 
+  function getThreadOutreachState(thread) {
+    return analyzeThreadOutreach(thread, getThreadEmail(thread));
+  }
+
   function isReadyToSend(thread) {
     if (thread.mode === 'autonomous_sim') return false;
     if (!getLatestAgentMessage(thread)) return false;
+    if (recentlySentIds[thread.id]) return false;
+    const st = getThreadOutreachState(thread);
+    if (st.isBounced) return false;
+    if (st.alreadySentCurrentDraft) return false;
+    if (st.looksLikeAutoAckHistory) return false;
     return (
       thread.status === 'drafting' ||
       thread.status === 'countered' ||
@@ -236,7 +337,13 @@ export default function NegotiationArenaView({
   const syncSingleThread = useCallback(
     async (thread, { interactive = true } = {}) => {
       const emailOverride = (dealerEmails[thread.id] ?? thread.dealer_email ?? '').trim();
-      const { threadId, replies, checked } = await fetchNewDealerReplies({
+      const {
+        threadId,
+        replies = [],
+        bounces = [],
+        autoReplies = [],
+        checked,
+      } = await fetchNewDealerReplies({
         negotiation: thread,
         dealerEmailOverride: emailOverride,
         userEmail,
@@ -245,7 +352,59 @@ export default function NegotiationArenaView({
 
       let currentDoc = thread;
       let importedCount = 0;
+
+      // Record delivery bounces cleanly (never send them to counter-offer evaluator)
+      for (const b of bounces) {
+        currentDoc = await onRecordOutreach(
+          currentDoc,
+          {
+            channel: 'gmail',
+            action: 'bounced',
+            recipient: emailOverride || b.from || thread.dealer_email || thread.dealer_name,
+            id: b.gmailMessageId,
+            gmail_message_id: b.gmailMessageId,
+            threadId: b.threadId || threadId,
+            subject: b.subject,
+            timestamp: new Date().toISOString(),
+          },
+          { status: 'drafting' }
+        );
+      }
+      if (bounces.length > 0) {
+        setRecentlySentIds((prev) => {
+          if (!prev[thread.id]) return prev;
+          const next = { ...prev };
+          delete next[thread.id];
+          return next;
+        });
+      }
+
+      // Record dealership CRM auto-acknowledgements without flipping status back to 'countered'
+      for (const ar of autoReplies) {
+        currentDoc = await onRecordOutreach(
+          currentDoc,
+          {
+            channel: 'gmail',
+            action: 'auto_reply_ignored',
+            recipient: ar.from || emailOverride || thread.dealer_name,
+            id: ar.gmailMessageId,
+            gmail_message_id: ar.gmailMessageId,
+            threadId: ar.threadId || threadId,
+            subject: ar.subject,
+            timestamp: new Date().toISOString(),
+          },
+          {}
+        );
+      }
+
+      // Only genuine human / price replies advance the negotiation and draft a counter-offer
       for (const reply of replies) {
+        setRecentlySentIds((prev) => {
+          if (!prev[thread.id]) return prev;
+          const next = { ...prev };
+          delete next[thread.id];
+          return next;
+        });
         currentDoc = await onSubmitDealerReply(currentDoc, reply.body, {
           source: 'gmail_sync',
           gmailMessageId: reply.gmailMessageId,
@@ -258,9 +417,15 @@ export default function NegotiationArenaView({
         importedCount += 1;
       }
 
-      return { importedCount, checked, threadId };
+      return {
+        importedCount,
+        bounceCount: bounces.length,
+        autoReplyCount: autoReplies.length,
+        checked,
+        threadId,
+      };
     },
-    [dealerEmails, userEmail, onSubmitDealerReply]
+    [dealerEmails, userEmail, onRecordOutreach, onSubmitDealerReply]
   );
 
   const handleSyncAllReplies = useCallback(
@@ -276,6 +441,8 @@ export default function NegotiationArenaView({
       if (!silentIfNone) setOutreachBanner(null);
       try {
         let totalNew = 0;
+        let totalBounces = 0;
+        let totalAutoReplies = 0;
         let checkedCount = 0;
         const newlyUpdated = {};
 
@@ -286,6 +453,8 @@ export default function NegotiationArenaView({
 
           const res = await syncSingleThread(t, { interactive });
           if (res.checked) checkedCount += 1;
+          if (res.bounceCount > 0) totalBounces += res.bounceCount;
+          if (res.autoReplyCount > 0) totalAutoReplies += res.autoReplyCount;
           if (res.importedCount > 0) {
             totalNew += res.importedCount;
             newlyUpdated[t.id] = res.importedCount;
@@ -298,7 +467,19 @@ export default function NegotiationArenaView({
           setFreshCounterIds((prev) => ({ ...prev, ...newlyUpdated }));
           setOutreachBanner({
             type: 'success',
-            text: `Synced ${totalNew} new dealer bid${totalNew === 1 ? '' : 's'} from Gmail and drafted updated counter-offer${totalNew === 1 ? '' : 's'}.`,
+            text: `Synced ${totalNew} new dealer bid${totalNew === 1 ? '' : 's'} from Gmail and drafted updated counter-offer${totalNew === 1 ? '' : 's'}${
+              totalBounces > 0 ? ` (${totalBounces} other email bounced — check Needs Email)` : ''
+            }.`,
+          });
+        } else if (totalBounces > 0) {
+          setOutreachBanner({
+            type: 'error',
+            text: `${totalBounces} dealer email${totalBounces === 1 ? '' : 's'} bounced (invalid address) — enter another email or use Web-Form Quick-Send.`,
+          });
+        } else if (totalAutoReplies > 0 && !silentIfNone) {
+          setOutreachBanner({
+            type: 'info',
+            text: `Checked ${checkedCount} thread${checkedCount === 1 ? '' : 's'} at ${timeLabel} — ignored ${totalAutoReplies} automated dealership receipt${totalAutoReplies === 1 ? '' : 's'} (still awaiting real OTD bid).`,
           });
         } else if (!silentIfNone) {
           setOutreachBanner({
@@ -346,6 +527,16 @@ export default function NegotiationArenaView({
           type: 'success',
           text: `Imported ${res.importedCount} new reply from ${thread.dealer_name} and drafted your counter-offer.`,
         });
+      } else if (res.bounceCount > 0) {
+        setOutreachBanner({
+          type: 'error',
+          text: `Email to ${thread.dealer_name} bounced (address rejected) — try a different email or use Web-Form Quick-Send.`,
+        });
+      } else if (res.autoReplyCount > 0) {
+        setOutreachBanner({
+          type: 'info',
+          text: `${thread.dealer_name} sent an automated CRM receipt (ignored) — still awaiting their real OTD bid.`,
+        });
       } else if (!res.checked) {
         setOutreachBanner({
           type: 'info',
@@ -370,6 +561,7 @@ export default function NegotiationArenaView({
     setOutreachBanner(null);
     try {
       await onPrepareOpeningOffers?.(aggression, null, null, styleOverride, 24);
+      setRecentlySentIds({});
       setOutreachBanner({
         type: 'success',
         text:
@@ -403,6 +595,12 @@ export default function NegotiationArenaView({
     setSubmittingId(thread.vehicle_id);
     setOutreachBanner(null);
     try {
+      setRecentlySentIds((prev) => {
+        if (!prev[thread.id]) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
       await onSubmitDealerReply(thread, text, { source: 'manual' });
       setReplyInputs((prev) => ({ ...prev, [thread.vehicle_id]: '' }));
     } catch (err) {
@@ -586,6 +784,7 @@ export default function NegotiationArenaView({
                 inReplyTo: item.inReplyTo,
               });
               setGmailAuthed(true);
+              setRecentlySentIds((prev) => ({ ...prev, [item.thread.id]: true }));
               await onRecordOutreach(
                 item.thread,
                 {
@@ -599,7 +798,7 @@ export default function NegotiationArenaView({
                 },
                 {
                   dealer_email: item.target,
-                  ...(item.thread.status === 'drafting' || item.thread.status === 'countered'
+                  ...(item.thread.status !== 'accepted' && item.thread.status !== 'walked_away'
                     ? { status: 'active' }
                     : {}),
                 }
@@ -691,6 +890,7 @@ export default function NegotiationArenaView({
           inReplyTo,
         });
         setGmailAuthed(true);
+        setRecentlySentIds((prev) => ({ ...prev, [thread.id]: true }));
         await onRecordOutreach(
           thread,
           {
@@ -704,7 +904,7 @@ export default function NegotiationArenaView({
           },
           {
             dealer_email: target,
-            ...(thread.status === 'drafting' || thread.status === 'countered'
+            ...(thread.status !== 'accepted' && thread.status !== 'walked_away'
               ? { status: 'active' }
               : {}),
           }
@@ -784,6 +984,7 @@ export default function NegotiationArenaView({
     setSavingWebForm(true);
     setOutreachBanner(null);
     try {
+      setRecentlySentIds((prev) => ({ ...prev, [thread.id]: true }));
       await onRecordOutreach(
         thread,
         {
@@ -794,11 +995,16 @@ export default function NegotiationArenaView({
           timestamp: new Date().toISOString(),
         },
         {
-          ...(thread.status === 'drafting' || thread.status === 'countered'
+          ...(thread.status !== 'accepted' && thread.status !== 'walked_away'
             ? { status: 'active' }
             : {}),
         }
       );
+      setFreshCounterIds((prev) => {
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
       setWebFormModal(null);
       setOutreachBanner({
         type: 'success',
@@ -817,12 +1023,23 @@ export default function NegotiationArenaView({
   const readyWithEmail = activeThreads.filter(
     (t) => !isThreadNoHaggle(t) && isReadyToSend(t) && Boolean(getThreadEmail(t))
   );
-  const needsEmailThreads = activeThreads.filter(
-    (t) => !isThreadNoHaggle(t) && isReadyToSend(t) && !getThreadEmail(t)
-  );
-  const awaitingThreads = activeThreads.filter(
-    (t) => t.mode !== 'autonomous_sim' && t.status === 'active' && !freshCounterIds[t.id]
-  );
+  const needsEmailThreads = activeThreads.filter((t) => {
+    if (isThreadNoHaggle(t) || t.mode === 'autonomous_sim') return false;
+    const st = getThreadOutreachState(t);
+    if (st.isBounced) return true;
+    return isReadyToSend(t) && !getThreadEmail(t);
+  });
+  const awaitingThreads = activeThreads.filter((t) => {
+    if (t.mode === 'autonomous_sim') return false;
+    const st = getThreadOutreachState(t);
+    if (st.isBounced) return false;
+    const isEffActive =
+      t.status === 'active' ||
+      Boolean(recentlySentIds[t.id]) ||
+      st.alreadySentCurrentDraft ||
+      st.looksLikeAutoAckHistory;
+    return isEffActive && !freshCounterIds[t.id];
+  });
   const closedThreads = activeThreads.filter(
     (t) => t.status === 'accepted' || t.status === 'walked_away'
   );
@@ -859,6 +1076,11 @@ export default function NegotiationArenaView({
     setOutreachBanner(null);
     try {
       const staged = await onStageBeatTheLeader(topBidThread, beatLeaderChallengers);
+      setRecentlySentIds((prev) => {
+        const next = { ...prev };
+        beatLeaderChallengers.forEach((c) => delete next[c.id]);
+        return next;
+      });
       setOutreachBanner({
         type: 'success',
         text: `Drafted "Beat ${fmtMoney(topBidThread.current_dealer_otd)} OTD" final-round challenge for ${staged} competing dealer${staged === 1 ? '' : 's'} — tap Send All Ready to fire!`,
@@ -1382,10 +1604,17 @@ export default function NegotiationArenaView({
                 {filteredThreads.map((thread) => {
                   const rowEmail = dealerEmails[thread.id] ?? thread.dealer_email ?? '';
                   const trimmedEmail = rowEmail.trim();
+                  const outreachState = getThreadOutreachState(thread);
                   const ready = isReadyToSend(thread);
                   const hMeta = harvestMeta[thread.id];
                   const veh = getVehicleForThread(thread);
-                  const countdown = getBidCountdown(thread);
+                  const isEffActive =
+                    !outreachState.isBounced &&
+                    (thread.status === 'active' ||
+                      Boolean(recentlySentIds[thread.id]) ||
+                      outreachState.alreadySentCurrentDraft ||
+                      outreachState.looksLikeAutoAckHistory);
+                  const countdown = getBidCountdown(thread, isEffActive);
                   const isExpanded = Boolean(showAllCards || expandedCardIds[thread.id]);
                   const latestAgent = getLatestAgentMessage(thread);
                   const isNoHaggle = isThreadNoHaggle(thread);
@@ -1393,18 +1622,23 @@ export default function NegotiationArenaView({
                   const isPrivate = isThreadPrivate(thread);
                   const contactUrl = hMeta?.contact_url || veh?.listing_url || '';
                   const rowPhone = (dealerPhones[thread.id] ?? thread.dealer_phone ?? hMeta?.phone ?? '').trim();
+                  const isAutoAck = outreachState.hasAutoAckOnly || outreachState.looksLikeAutoAckHistory;
 
                   const rowBadgeClass =
                     thread.mode === 'autonomous_sim'
                       ? 'badge-amber'
                       : isNoHaggle
                       ? 'badge-neutral'
+                      : outreachState.isBounced
+                      ? 'badge-red'
                       : ready && !trimmedEmail
                       ? 'badge-amber'
                       : ready && trimmedEmail
                       ? 'badge-green'
                       : countdown?.expired
                       ? 'badge-red'
+                      : isEffActive
+                      ? 'badge-amber'
                       : statusBadge(thread);
 
                   const rowBadgeText =
@@ -1412,6 +1646,8 @@ export default function NegotiationArenaView({
                       ? 'Practice Sim'
                       : isNoHaggle
                       ? 'Fixed Benchmark'
+                      : outreachState.isBounced
+                      ? 'Email Bounced'
                       : ready && !trimmedEmail
                       ? isCl
                         ? 'Craigslist Form'
@@ -1419,9 +1655,17 @@ export default function NegotiationArenaView({
                         ? 'Web Form'
                         : 'Needs Email'
                       : ready && trimmedEmail
-                      ? 'Ready to Send'
+                      ? outreachState.sentCount > 0
+                        ? `Counter Ready · Sent ${outreachState.sentCount}×`
+                        : 'Ready to Send'
                       : countdown
-                      ? countdown.label
+                      ? isAutoAck
+                        ? `${countdown.label} · Auto-Ack`
+                        : countdown.label
+                      : isEffActive
+                      ? isAutoAck
+                        ? 'Awaiting Bid · Auto-Ack'
+                        : 'Sent · Awaiting Bid'
                       : statusLabel(thread);
 
                   return (
@@ -1433,11 +1677,20 @@ export default function NegotiationArenaView({
                         </strong>
                         <span>
                           {thread.vehicle_label}
-                          {isPrivate
-                            ? ' · Private Party (Fraud Shield)'
-                            : hMeta?.email_role && trimmedEmail
-                            ? ` · ${hMeta.email_role}`
-                            : ''}
+                          {outreachState.isBounced ? (
+                            <span style={{ color: 'var(--danger)', fontWeight: 600 }}>
+                              {' '}
+                              · Address bounced — try another email or Web Form
+                            </span>
+                          ) : isAutoAck ? (
+                            ' · CRM auto-receipt ignored (awaiting real bid)'
+                          ) : isPrivate ? (
+                            ' · Private Party (Fraud Shield)'
+                          ) : hMeta?.email_role && trimmedEmail ? (
+                            ` · ${hMeta.email_role}`
+                          ) : (
+                            ''
+                          )}
                         </span>
                       </div>
 
@@ -1476,9 +1729,10 @@ export default function NegotiationArenaView({
                               }
                               onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
                             />
-                            {!trimmedEmail && (hMeta?.suggested_email || contactUrl || isCl) && (
+                            {((!trimmedEmail && (hMeta?.suggested_email || contactUrl || isCl)) ||
+                              (outreachState.isBounced && latestAgent && (contactUrl || isCl))) && (
                               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                                {hMeta?.suggested_email && (
+                                {!trimmedEmail && hMeta?.suggested_email && (
                                   <button
                                     type="button"
                                     className="btn btn-secondary btn-sm"
@@ -1533,6 +1787,30 @@ export default function NegotiationArenaView({
 
                       <div className="tracker-row-actions">
                         <span className={`badge ${rowBadgeClass}`}>{rowBadgeText}</span>
+                        {ready && outreachState.sentCount > 0 && onUpdateContact && (
+                          <button
+                            id={`btn-mark-waiting-${thread.id}`}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            title="Already sent — move to Awaiting Bid without re-sending"
+                            style={{ padding: '3px 8px', fontSize: 11.5 }}
+                            onClick={async () => {
+                              setRecentlySentIds((prev) => ({ ...prev, [thread.id]: true }));
+                              setFreshCounterIds((prev) => {
+                                const next = { ...prev };
+                                delete next[thread.id];
+                                return next;
+                              });
+                              await onUpdateContact(thread, { status: 'active' });
+                              setOutreachBanner({
+                                type: 'info',
+                                text: `Moved ${thread.dealer_name} to Awaiting Bid — it won't prompt to resend until a real dealer reply arrives.`,
+                              });
+                            }}
+                          >
+                            <Check size={11} /> Already Sent · Wait
+                          </button>
+                        )}
                         {countdown?.expired && onStageNudge && (
                           <button
                             id={`btn-nudge-${thread.id}`}
@@ -1540,6 +1818,12 @@ export default function NegotiationArenaView({
                             className="btn btn-secondary btn-sm"
                             style={{ padding: '3px 8px', fontSize: 11.5 }}
                             onClick={async () => {
+                              setRecentlySentIds((prev) => {
+                                if (!prev[thread.id]) return prev;
+                                const next = { ...prev };
+                                delete next[thread.id];
+                                return next;
+                              });
                               await onStageNudge(thread);
                               setOutreachBanner({
                                 type: 'success',

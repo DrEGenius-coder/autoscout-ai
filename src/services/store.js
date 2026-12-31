@@ -8,6 +8,7 @@ import {
   onSnapshot,
   query,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -294,6 +295,28 @@ export async function saveNegotiationDoc(uid, negotiation) {
     };
     await setDoc(doc(db, 'negotiations', id), payload);
     return { id, ...payload };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+/** Race-safe partial update for existing negotiations (never clobbers concurrent status or messages). */
+export async function patchNegotiationDoc(id, updates = {}) {
+  const path = `negotiations/${id}`;
+  const now = new Date().toISOString();
+  try {
+    const clean = { updatedAt: now };
+    if (updates.dealer_email !== undefined) clean.dealer_email = String(updates.dealer_email || '').slice(0, 160);
+    if (updates.dealer_phone !== undefined) clean.dealer_phone = String(updates.dealer_phone || '').slice(0, 40);
+    if (updates.status !== undefined) clean.status = String(updates.status).slice(0, 32);
+    if (updates.outreach_log !== undefined && Array.isArray(updates.outreach_log)) {
+      clean.outreach_log = updates.outreach_log.slice(-60);
+    }
+    if (updates.messages !== undefined && Array.isArray(updates.messages)) {
+      clean.messages = updates.messages.slice(-60);
+    }
+    await updateDoc(doc(db, 'negotiations', id), clean);
+    return { id, ...clean };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

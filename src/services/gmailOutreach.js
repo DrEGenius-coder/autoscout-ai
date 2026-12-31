@@ -192,9 +192,59 @@ export async function sendGmailMessage({
   };
 }
 
+const BOUNCE_FROM_RE = /\b(mailer-daemon|postmaster@|mail\s*delivery\s*subsystem|noreply-dmarc|daemon@)\b/i;
+const BOUNCE_BODY_RE =
+  /\b(delivery\s*status\s*notification|address\s*not\s*found|message\s*not\s*delivered|delivery\s*incomplete|undeliverable|user\s*unknown|mailbox\s*unavailable|recipient\s*address\s*rejected|550\s*5\.1\.1|550\s*5\.4\.1|domain\s*not\s*found|wasn't\s*delivered\s*to)\b/i;
+
+const AUTO_REPLY_SUBJECT_RE =
+  /\b(auto[- ]?reply|automatic\s*reply|out\s*of\s*office|we\s*received\s*your|thank\s*you\s*for\s*(?:your\s*)?(?:contacting|inquiry|reaching\s*out|emailing)|inquiry\s*received)\b/i;
+
+const AUTO_REPLY_BODY_RE =
+  /\b(this\s*is\s*an?\s*auto(?:mated|matic)\s*(?:response|reply|message|email)|thank\s*you\s*for\s*(?:contacting|reaching\s*out|your\s*inquiry)|we\s*(?:have\s*)?received\s*your\s*(?:inquiry|message|request)|a\s*(?:member\s*of\s*our\s*team|sales\s*representative|specialist|concierge)\s*will\s*(?:be\s*in\s*touch|contact\s*you|reach\s*out|get\s*back\s*to\s*you)|currently\s*out\s*of\s*(?:the\s*)?office|please\s*do\s*not\s*reply\s*to\s*this\s*(?:automated|email))\b/i;
+
+/**
+ * Classify an incoming Gmail message inside a dealer thread as:
+ *  - 'bounce': Mailer-Daemon / undeliverable error (bad dealer email)
+ *  - 'auto_reply': Dealership CRM instant auto-acknowledgement or Out-of-Office with no real OTD quote
+ *  - 'dealer_reply': Genuine human / price response from the dealer
+ */
+export function classifyIncomingGmailMessage({ from = '', subject = '', body = '', headers = [] } = {}) {
+  const fromStr = String(from || '');
+  const subjStr = String(subject || '');
+  const bodyStr = String(body || '');
+
+  if (BOUNCE_FROM_RE.test(fromStr) || BOUNCE_BODY_RE.test(`${subjStr}\n${bodyStr}`)) {
+    return 'bounce';
+  }
+
+  // If the message contains a concrete car price ($10,000 - $150,000), treat as a real dealer quote even if templated
+  const hasRealPrice = /\$\s*(?:[1-9]\d,\d{3}|[1-9]\d{4})\b/.test(bodyStr);
+  if (hasRealPrice) {
+    return 'dealer_reply';
+  }
+
+  const autoSubmitted = getHeader(headers, 'Auto-Submitted').toLowerCase();
+  const precedence = getHeader(headers, 'Precedence').toLowerCase();
+  const xAutoReply = getHeader(headers, 'X-Autoreply') || getHeader(headers, 'X-Autorespond');
+  if (
+    (autoSubmitted && autoSubmitted !== 'no') ||
+    ['auto_reply', 'bulk', 'junk'].includes(precedence) ||
+    Boolean(xAutoReply)
+  ) {
+    return 'auto_reply';
+  }
+
+  if (AUTO_REPLY_SUBJECT_RE.test(subjStr) || AUTO_REPLY_BODY_RE.test(bodyStr)) {
+    return 'auto_reply';
+  }
+
+  return 'dealer_reply';
+}
+
 /**
  * Fetch any unread/unimported dealer replies from Gmail for a negotiation thread.
  * Looks up by saved Gmail threadId first, or discovers a matching thread by dealer_email.
+ * Separates genuine dealer replies from delivery bounces and CRM auto-responders.
  */
 export async function fetchNewDealerReplies({
   negotiation,
@@ -250,7 +300,7 @@ export async function fetchNewDealerReplies({
   }
 
   if (!targetThreadId) {
-    return { threadId: '', replies: [], checked: false };
+    return { threadId: '', replies: [], bounces: [], autoReplies: [], checked: false };
   }
 
   const threadRes = await fetchWorkspaceApi(
@@ -262,6 +312,8 @@ export async function fetchNewDealerReplies({
   const rawMsgs = Array.isArray(threadRes?.messages) ? threadRes.messages : [];
   const userLow = String(userEmail || '').trim().toLowerCase();
   const replies = [];
+  const bounces = [];
+  const autoReplies = [];
 
   for (const msg of rawMsgs) {
     const msgId = String(msg.id || '');
@@ -284,20 +336,38 @@ export async function fetchNewDealerReplies({
     const cleanedBody = stripQuotedEmailReply(rawBody);
     if (!cleanedBody) continue;
 
-    replies.push({
+    const subject =
+      getHeader(headers, 'Subject') || ctx.lastSubject || `Out-The-Door Offer — ${negotiation.vehicle_label}`;
+    const item = {
       gmailMessageId: msgId,
       threadId: targetThreadId,
       rfcMessageId: getHeader(headers, 'Message-ID'),
       from: fromHeader,
-      subject: getHeader(headers, 'Subject') || ctx.lastSubject || `Out-The-Door Offer — ${negotiation.vehicle_label}`,
+      subject,
       date: getHeader(headers, 'Date'),
       body: cleanedBody.slice(0, 2500),
+    };
+
+    const kind = classifyIncomingGmailMessage({
+      from: fromHeader,
+      subject,
+      body: cleanedBody,
+      headers,
     });
+    if (kind === 'bounce') {
+      bounces.push(item);
+    } else if (kind === 'auto_reply') {
+      autoReplies.push(item);
+    } else {
+      replies.push(item);
+    }
   }
 
   return {
     threadId: targetThreadId,
     replies,
+    bounces,
+    autoReplies,
     checked: true,
   };
 }

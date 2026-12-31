@@ -475,6 +475,38 @@ test('TCO model-specific lookup produces higher maintenance & insurance for BMW 
   assert.ok(bmw.tco.breakdown.insurance > corolla.tco.breakdown.insurance);
 });
 
+import { classifyIncomingGmailMessage } from '../src/services/gmailOutreach.js';
+
+test('classifyIncomingGmailMessage separates bounces and CRM auto-acks from real dealer bids', () => {
+  assert.equal(
+    classifyIncomingGmailMessage({
+      from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>',
+      subject: 'Delivery Status Notification (Failure)',
+      body: "Address not found: Your message wasn't delivered to sales@bmwofsouthatlanta.com because the address couldn't be found. 550 5.1.1 User unknown.",
+    }),
+    'bounce'
+  );
+
+  assert.equal(
+    classifyIncomingGmailMessage({
+      from: 'BMW of South Atlanta <leads@bmwofsouthatlanta.com>',
+      subject: 'Re: 24-Hour OTD Bid Request — 2023 Mazda CX-50',
+      body: 'Thank you for contacting BMW of South Atlanta! We have received your inquiry and a sales representative will be in touch shortly.',
+      headers: [{ name: 'Auto-Submitted', value: 'auto-replied' }],
+    }),
+    'auto_reply'
+  );
+
+  assert.equal(
+    classifyIncomingGmailMessage({
+      from: 'BMW of South Atlanta <leads@bmwofsouthatlanta.com>',
+      subject: 'Re: 24-Hour OTD Bid Request — 2023 Mazda CX-50',
+      body: 'Thank you for reaching out! We can do $25,400 out-the-door including TAVT and doc fee if you close this week.',
+    }),
+    'dealer_reply'
+  );
+});
+
 
 
 
