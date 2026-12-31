@@ -56,6 +56,9 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
+/** Ensure rejected promises in Express 4 async routes never hang or crash the process. */
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
 /** Verify Firebase ID Token via Admin SDK when provided in Authorization: Bearer <idToken>. */
 async function optionalVerifyUser(req, _res, next) {
   const authHeader = req.headers.authorization || '';
@@ -102,41 +105,53 @@ app.get('/api/health', (_req, res) => {
 
 // ---------------- Listing URL Scraper & Text Extractor ----------------
 
-app.post('/api/scrape-listing', async (req, res) => {
-  const { url = '', raw_text = '', tax_rate = 0.0825 } = req.body || {};
-  if (url && String(url).trim()) {
-    const result = await scrapeListingUrl(url);
-    if (result.ok && result.listing) {
+app.post(
+  '/api/scrape-listing',
+  asyncHandler(async (req, res) => {
+    const { url = '', raw_text = '', tax_rate = 0.0825 } = req.body || {};
+    if (url && String(url).trim()) {
+      const result = await scrapeListingUrl(url);
+      if (result.ok && result.listing) {
+        const analysis = analyzeListing({
+          ...result.listing,
+          asking_price: result.listing.asking_price || 24000,
+          mileage: result.listing.mileage || 35000,
+          tax_rate: Number(tax_rate),
+        });
+        return res.json({ ...result, analysis });
+      }
+      return res.status(result.blocked ? 422 : 400).json(result);
+    }
+    if (raw_text && String(raw_text).trim()) {
+      const listing = parseListingText(raw_text);
       const analysis = analyzeListing({
-        ...result.listing,
-        asking_price: result.listing.asking_price || 24000,
-        mileage: result.listing.mileage || 35000,
+        ...listing,
+        asking_price: listing.asking_price || 24000,
+        mileage: listing.mileage || 35000,
         tax_rate: Number(tax_rate),
       });
-      return res.json({ ...result, analysis });
+      return res.json({
+        ok: true,
+        source_site: 'Pasted Listing',
+        extraction_method: 'text_parser',
+        listing,
+        analysis,
+      });
     }
-    return res.status(result.blocked ? 422 : 400).json(result);
-  }
-  if (raw_text && String(raw_text).trim()) {
-    const listing = parseListingText(raw_text);
-    const analysis = analyzeListing({
-      ...listing,
-      asking_price: listing.asking_price || 24000,
-      mileage: listing.mileage || 35000,
-      tax_rate: Number(tax_rate),
-    });
-    return res.json({ ok: true, source_site: 'Pasted Listing', extraction_method: 'text_parser', listing, analysis });
-  }
-  return res.status(400).json({ ok: false, error: 'Provide either a listing URL or pasted listing text.' });
-});
+    return res.status(400).json({ ok: false, error: 'Provide either a listing URL or pasted listing text.' });
+  })
+);
 
 // ---------------- Live NHTSA VIN / Recalls / Complaints ----------------
 
-app.post('/api/nhtsa/check', async (req, res) => {
-  const { vin = '', make = '', model = '', year = null } = req.body || {};
-  const data = await fullVehicleSafetyCheck({ vin, make, model, year });
-  res.json(data);
-});
+app.post(
+  '/api/nhtsa/check',
+  asyncHandler(async (req, res) => {
+    const { vin = '', make = '', model = '', year = null } = req.body || {};
+    const data = await fullVehicleSafetyCheck({ vin, make, model, year });
+    res.json(data);
+  })
+);
 
 // ---------------- Recommendations, Valuation, Comparison, TCO ----------------
 
@@ -151,30 +166,33 @@ app.post('/api/parse-model', (req, res) => {
   return res.json({ ok: true, model: parsed });
 });
 
-app.post('/api/find-listings', async (req, res) => {
-  const {
-    models = [],
-    budget_max = 28000,
-    max_mileage = 65000,
-    location = '',
-    radius = 35,
-    tax_rate = 0.0825,
-    gemini_api_key = '',
-    gemini_model = 'gemini-2.5-flash',
-  } = req.body || {};
-  const effectiveKey = String(gemini_api_key || process.env.GEMINI_API_KEY || '').trim();
-  const data = await findListingsForModels({
-    models,
-    budgetMax: Number(budget_max),
-    maxMileage: Number(max_mileage),
-    location: String(location || '').trim(),
-    radius: Number(radius || 35),
-    taxRate: Number(tax_rate ?? 0.0825),
-    geminiApiKey: effectiveKey,
-    geminiModel: gemini_model,
-  });
-  return res.json(data);
-});
+app.post(
+  '/api/find-listings',
+  asyncHandler(async (req, res) => {
+    const {
+      models = [],
+      budget_max = 28000,
+      max_mileage = 65000,
+      location = '',
+      radius = 35,
+      tax_rate = 0.0825,
+      gemini_api_key = '',
+      gemini_model = 'gemini-2.5-flash',
+    } = req.body || {};
+    const effectiveKey = String(gemini_api_key || process.env.GEMINI_API_KEY || '').trim();
+    const data = await findListingsForModels({
+      models,
+      budgetMax: Number(budget_max),
+      maxMileage: Number(max_mileage),
+      location: String(location || '').trim(),
+      radius: Number(radius || 35),
+      taxRate: Number(tax_rate ?? 0.0825),
+      geminiApiKey: effectiveKey,
+      geminiModel: gemini_model,
+    });
+    return res.json(data);
+  })
+);
 
 app.post('/api/analyze', (req, res) => {
   try {
@@ -383,31 +401,34 @@ app.post('/api/outreach/sms', requireUser, async (req, res) => {
 
 // ---------------- Gemini AI Concierge Chat ----------------
 
-app.post('/api/chat', async (req, res) => {
-  const {
-    message,
-    history = [],
-    profile = {},
-    vehicles = [],
-    considered_models = [],
-    gemini_api_key = '',
-    gemini_model = 'gemini-2.5-flash',
-  } = req.body || {};
-  if (!message || !String(message).trim()) {
-    return res.status(400).json({ error: 'Message cannot be empty.' });
-  }
-  const effectiveKey = String(gemini_api_key || process.env.GEMINI_API_KEY || '').trim();
-  const result = await runAgentTurn({
-    message: String(message).trim(),
-    history,
-    profile,
-    vehicles,
-    consideredModels: considered_models,
-    geminiApiKey: effectiveKey,
-    geminiModel: gemini_model,
-  });
-  res.json(result);
-});
+app.post(
+  '/api/chat',
+  asyncHandler(async (req, res) => {
+    const {
+      message,
+      history = [],
+      profile = {},
+      vehicles = [],
+      considered_models = [],
+      gemini_api_key = '',
+      gemini_model = 'gemini-2.5-flash',
+    } = req.body || {};
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: 'Message cannot be empty.' });
+    }
+    const effectiveKey = String(gemini_api_key || process.env.GEMINI_API_KEY || '').trim();
+    const result = await runAgentTurn({
+      message: String(message).trim(),
+      history,
+      profile,
+      vehicles,
+      consideredModels: considered_models,
+      geminiApiKey: effectiveKey,
+      geminiModel: gemini_model,
+    });
+    res.json(result);
+  })
+);
 
 // ---------------- Static Production React Bundle ----------------
 
@@ -419,6 +440,14 @@ if (fs.existsSync(distDir)) {
     res.sendFile(path.join(distDir, 'index.html'));
   });
 }
+
+// Global JSON error fallback so async route errors never hang or leak stack traces
+app.use((err, _req, res, _next) => {
+  const status = Number(err?.status || err?.statusCode || 500);
+  res.status(status >= 400 && status < 600 ? status : 500).json({
+    error: err?.message || 'Unexpected server error.',
+  });
+});
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';

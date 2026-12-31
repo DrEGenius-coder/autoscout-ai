@@ -613,6 +613,18 @@ test('dealerHarvester fingerprints CMS platforms from robots.txt, parses JSON-LD
   assert.equal(ld.phones[0], '770-954-7738');
 });
 
+import { scrapeListingUrl } from '../lib/scraper.js';
+
+test('scrapeListingUrl blocks private, IPv6 loopback, and cloud metadata SSRF targets', async () => {
+  const gcpMeta = await scrapeListingUrl('http://metadata.google.internal/computeMetadata/v1/');
+  assert.equal(gcpMeta.ok, false);
+  assert.match(gcpMeta.error, /Private or local/i);
+
+  const ipv6Loop = await scrapeListingUrl('http://[::1]:8080/secret');
+  assert.equal(ipv6Loop.ok, false);
+  assert.match(ipv6Loop.error, /Private or local/i);
+});
+
 
 
 

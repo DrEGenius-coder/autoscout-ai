@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, Globe, Smartphone, Clock, X, Mail, ShieldCheck } from 'lucide-react';
 import { fmtMoney } from '../services/api';
 import { PRIVATE_PARTY_FRAUD_SHIELD } from '../../lib/negotiation';
@@ -21,6 +21,22 @@ export default function WebFormAssistModal({
   const [variant, setVariant] = useState(isCraigslist || isPrivateParty ? 'short' : 'full');
   const [copiedField, setCopiedField] = useState('');
   const [fraudOpen, setFraudOpen] = useState(isPrivateParty || isCraigslist);
+
+  useEffect(() => {
+    if (!open) return;
+    setVariant(isCraigslist || isPrivateParty ? 'short' : 'full');
+    setFraudOpen(isPrivateParty || isCraigslist);
+    setCopiedField('');
+  }, [open, thread?.id, isCraigslist, isPrivateParty]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !busy) onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, busy, onClose]);
 
   const shortMessage = useMemo(() => {
     if (!thread) return '';

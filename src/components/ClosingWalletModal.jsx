@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, CheckCircle2, ClipboardCheck, Copy, Shield, ShieldAlert, Trophy, X } from 'lucide-react';
 import { fmtMoney } from '../services/api';
 
@@ -16,6 +16,24 @@ export default function ClosingWalletModal({
   const [contractTaxGov, setContractTaxGov] = useState('');
   const [contractAddons, setContractAddons] = useState('0');
   const [copiedScript, setCopiedScript] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setContractPrice('');
+    setContractDoc('');
+    setContractTaxGov('');
+    setContractAddons('0');
+    setCopiedScript(false);
+  }, [open, thread?.id]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open || !thread) return null;
 

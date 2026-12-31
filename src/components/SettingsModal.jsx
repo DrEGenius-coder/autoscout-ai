@@ -24,6 +24,26 @@ export default function SettingsModal({ open, runtimeConfig, onSave, onClose }) 
     return subscribeGmailAuth(setGmailConnected);
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    setGeminiApiKey(runtimeConfig.geminiApiKey || '');
+    setGeminiModel(runtimeConfig.geminiModel || 'gemini-2.5-flash');
+    setHunterApiKey(runtimeConfig.hunterApiKey || '');
+    setTwilioSid(runtimeConfig.twilioSid || '');
+    setTwilioToken(runtimeConfig.twilioToken || '');
+    setTwilioFrom(runtimeConfig.twilioFrom || '');
+    setAuthError('');
+  }, [open, runtimeConfig]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   function handleSave(e) {

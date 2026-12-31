@@ -69,6 +69,13 @@ function statusLabel(thread) {
   return String(thread.status || 'active').replace('_', ' ');
 }
 
+function formatDealerDisplayName(raw = '') {
+  const name = String(raw || '').trim();
+  if (!name) return 'Local Seller';
+  if (/^craigslist$/i.test(name)) return 'Craigslist Seller';
+  return name;
+}
+
 /** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail, Web-Form, or SMS entry. */
 function getBidCountdown(thread, forceActive = false) {
   if (thread.mode === 'autonomous_sim' || (!forceActive && thread.status !== 'active')) return null;
@@ -554,6 +561,17 @@ export default function NegotiationArenaView({
     if (trimmed === existing) return;
     try {
       await onUpdateContact?.(thread, { dealer_email: trimmed });
+    } catch {
+      // keep in local input state
+    }
+  }
+
+  async function handleSavePhoneOnBlur(thread, rawValue) {
+    const trimmed = String(rawValue || '').trim();
+    const existing = String(thread.dealer_phone || '').trim();
+    if (trimmed === existing) return;
+    try {
+      await onUpdateContact?.(thread, { dealer_phone: trimmed });
     } catch {
       // keep in local input state
     }
@@ -1654,7 +1672,7 @@ export default function NegotiationArenaView({
                     <div key={`tracker-${thread.id}`} className="tracker-row">
                       <div className="tracker-row-dealer">
                         <strong>
-                          {thread.dealer_name}
+                          {formatDealerDisplayName(thread.dealer_name)}
                           {hMeta?.dealer_rating ? ` · ${hMeta.dealer_rating.toFixed(1)}★` : ''}
                         </strong>
                         <span>
@@ -1928,24 +1946,49 @@ export default function NegotiationArenaView({
                 const syncCtx = getThreadSyncContext(thread);
                 const isLinked = Boolean(syncCtx.threadId);
                 const hasFreshCounter = Boolean(freshCounterIds[thread.id]);
-                const countdown = getBidCountdown(thread);
+                const outreachState = getThreadOutreachState(thread);
+                const isCl = isThreadCraigslist(thread);
+                const isPrivate = isThreadPrivate(thread);
+                const isEffActive =
+                  !outreachState.isBounced &&
+                  (thread.status === 'active' ||
+                    Boolean(recentlySentIds[thread.id]) ||
+                    outreachState.alreadySentCurrentDraft ||
+                    outreachState.looksLikeAutoAckHistory);
+                const countdown = getBidCountdown(thread, isEffActive);
                 const smsHref =
                   currentPhone && latestAgent
-                    ? `sms:${encodeURIComponent(currentPhone)}?body=${encodeURIComponent(latestAgent.content)}`
+                    ? `sms:${encodeURIComponent(currentPhone)}?body=${encodeURIComponent(
+                        buildShortSmsMessage(thread, isPrivate, isCl)
+                      )}`
                     : null;
+                const cardBadgeClass = outreachState.isBounced
+                  ? 'badge-red'
+                  : isEffActive
+                  ? 'badge-amber'
+                  : statusBadge(thread);
+                const cardBadgeLabel = outreachState.isBounced
+                  ? 'Email Bounced'
+                  : isEffActive
+                  ? 'Awaiting Bid'
+                  : statusLabel(thread);
 
                 return (
                   <article key={thread.id} className="panel thread-card">
                     <div className="panel-header">
                       <div style={{ minWidth: 0 }}>
-                        <h3 className="panel-title">{thread.dealer_name}</h3>
+                        <h3 className="panel-title">{formatDealerDisplayName(thread.dealer_name)}</h3>
                         <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
                           {thread.vehicle_label} ·{' '}
                           {isSimulated
                             ? `Simulated ${thread.rounds_completed}-round preview`
-                            : thread.rounds_completed === 0
-                            ? 'Round 1 (ready to send)'
-                            : `${thread.rounds_completed} real round${thread.rounds_completed === 1 ? '' : 's'}`}
+                            : outreachState.isBounced
+                            ? `${outreachState.bouncedEmail || 'Email'} bounced`
+                            : thread.rounds_completed > 0
+                            ? `${thread.rounds_completed} real round${thread.rounds_completed === 1 ? '' : 's'}`
+                            : outreachState.sentCount > 0 || isEffActive
+                            ? `Sent ${Math.max(1, outreachState.sentCount)}× · awaiting dealer bid`
+                            : 'Round 1 (ready to send)'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1964,7 +2007,7 @@ export default function NegotiationArenaView({
                             <TrendingDown size={12} /> -{fmtMoney(saved)}
                           </span>
                         )}
-                        <span className={`badge ${statusBadge(thread)}`}>{statusLabel(thread)}</span>
+                        <span className={`badge ${cardBadgeClass}`}>{cardBadgeLabel}</span>
                       </div>
                     </div>
 
@@ -2147,12 +2190,14 @@ export default function NegotiationArenaView({
                           />
                           <input
                             id={`phone-${thread.id}`}
+                            type="tel"
                             className="input mono tracker-email-input"
-                            placeholder="Dealer phone (optional)"
+                            placeholder="Dealer phone (auto-saved)"
                             value={currentPhone}
                             onChange={(e) =>
                               setDealerPhones((prev) => ({ ...prev, [thread.id]: e.target.value }))
                             }
+                            onBlur={(e) => handleSavePhoneOnBlur(thread, e.target.value)}
                           />
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -2304,10 +2349,16 @@ export default function NegotiationArenaView({
         thread={auditModalTarget?.thread || null}
         location={profile?.location || ''}
         onInsertCounter={async (thread, auditRes) => {
+          setRecentlySentIds((prev) => {
+            if (!prev[thread.id]) return prev;
+            const next = { ...prev };
+            delete next[thread.id];
+            return next;
+          });
           await onStageAuditCounter?.(thread, auditRes);
           setOutreachBanner({
             type: 'success',
-            text: `Staged line-by-line strike-out counter for ${thread.dealer_name} — tap Send All Ready to fire!`,
+            text: `Staged line-by-line strike-out counter for ${formatDealerDisplayName(thread.dealer_name)} — tap Send All Ready to fire!`,
           });
         }}
         onClose={() => setAuditModalTarget(null)}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, FileSearch, Send, ShieldAlert, X } from 'lucide-react';
 import { auditDealerQuote } from '../../lib/quoteAuditor';
 import { fmtMoney } from '../services/api';
@@ -23,6 +23,22 @@ export default function QuoteAuditorModal({
   const [audit, setAudit] = useState(null);
   const [copied, setCopied] = useState(false);
   const [inserting, setInserting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuoteText('');
+    setAudit(null);
+    setCopied(false);
+  }, [open, thread?.id]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !inserting) onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, inserting, onClose]);
 
   if (!open) return null;
 
