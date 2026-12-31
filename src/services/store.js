@@ -15,14 +15,14 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 
 export const DEFAULT_PROFILE = {
   budget_max: 28000,
-  max_mileage: 60000,
+  max_mileage: 65000,
   body_styles: ['compact_suv', 'sedan'],
   fuel_types: ['hybrid', 'gas'],
   priorities: ['reliability', 'low_tco', 'safety'],
   annual_miles: 12000,
   down_payment: 5000,
-  tax_rate: 0.0825,
-  location: 'Austin, TX',
+  tax_rate: 0.075,
+  location: '',
 };
 
 export function subscribeUserWorkspace(uid, callbacks) {

@@ -224,6 +224,74 @@ export default function App() {
     });
   }
 
+  async function handleBulkAddAndNegotiate(selectedListings, launchArena = true) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    const newlySaved = [];
+    for (const item of selectedListings) {
+      let enriched = null;
+      if (item.url) {
+        try {
+          const scraped = await api.scrapeListing({
+            url: item.url,
+            tax_rate: profile.tax_rate ?? 0.075,
+          });
+          if (scraped?.ok && scraped.listing) enriched = scraped.listing;
+        } catch {
+          // keep already-parsed live fields
+        }
+      }
+      const saved = await handleAddVehicle({
+        vin: enriched?.vin || item.vin || '',
+        year: enriched?.year || item.year || 2022,
+        make: enriched?.make || item.make,
+        model: enriched?.model || item.model,
+        trim: enriched?.trim || item.trim || '',
+        asking_price: Number(enriched?.asking_price || item.asking_price || 24000),
+        mileage: Number(enriched?.mileage || item.mileage || 45000),
+        title_status: enriched?.title_status || 'clean',
+        accidents: enriched?.accidents ?? 0,
+        owners: 1,
+        seller_type: item.seller_type || 'dealer',
+        dealer_name: enriched?.dealer_name || item.dealer_name || item.source || 'Local Seller',
+        dealer_email: enriched?.dealer_email || item.dealer_email || '',
+        dealer_phone: enriched?.dealer_phone || item.dealer_phone || '',
+        location: enriched?.location || item.location || profile.location || '',
+        days_on_lot: 21,
+        doc_fee: enriched?.doc_fee ?? 499,
+        addons_fee: enriched?.addons_fee ?? 0,
+        listing_url: item.url || '',
+        listing_text: enriched?.listing_text || item.snippet || item.title || '',
+      });
+      if (saved) newlySaved.push(saved);
+    }
+
+    if (launchArena && newlySaved.length > 0) {
+      const combinedPool = [...newlySaved, ...vehicles.filter((v) => !newlySaved.some((n) => n.id === v.id))];
+      const repairCredits = {};
+      Object.values(inspections).forEach((insp) => {
+        repairCredits[insp.vehicle_id] = Number(insp.estimated_repair_credit || 0);
+      });
+      const res = await api.runAutonomous({
+        vehicles: combinedPool,
+        tax_rate: profile.tax_rate ?? 0.075,
+        max_rounds: 4,
+        aggression: 'balanced',
+        repair_credits: repairCredits,
+      });
+      for (const neg of res.negotiations || []) {
+        const existing = negotiations.find((n) => n.vehicle_id === neg.vehicle_id);
+        await saveNegotiationDoc(u.uid, {
+          ...neg,
+          id: existing?.id,
+          outreach_log: existing?.outreach_log || [],
+        });
+      }
+      setActiveTab('negotiation');
+      window.scrollTo({ top: 0 });
+    }
+  }
+
   async function handleLoadSamples() {
     const u = await ensureSignedIn();
     if (!u) return;
@@ -572,10 +640,11 @@ export default function App() {
             profile={profile}
             runtimeConfig={runtimeConfig}
             autoFindSignal={autoFindSignal}
+            onSaveProfile={handleSaveProfile}
             onAddVehicle={handleAddVehicle}
+            onBulkAddAndNegotiate={handleBulkAddAndNegotiate}
             onDeleteVehicle={handleDeleteVehicle}
             onRefreshNhtsa={handleRefreshVehicleNhtsa}
-            onLoadSamples={handleLoadSamples}
             onAddHighlightedModel={handleAddHighlightedModel}
             onRemoveConsideredModel={handleRemoveConsideredModel}
             onOpenNegotiation={() => {
@@ -586,6 +655,7 @@ export default function App() {
               setActiveTab('concierge');
               window.scrollTo({ top: 0 });
             }}
+            onOpenSettings={() => setSettingsOpen(true)}
           />
         )}
 

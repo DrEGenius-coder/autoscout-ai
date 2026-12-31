@@ -113,3 +113,15 @@ test('buildMarketplaceLinks creates pre-filtered search URLs for major car marke
   assert.ok(links.some((l) => l.site === 'AutoTempest' && l.url.includes('maxprice=25000')));
   assert.ok(links.some((l) => l.site === 'Cars.com' && l.url.includes('zip=78701')));
 });
+
+import { haversineMiles } from '../lib/finder.js';
+
+test('buildMarketplaceLinks uses exact user ZIP without falling back to Texas', () => {
+  const links = buildMarketplaceLinks(
+    { make: 'Toyota', model: 'RAV4', recommended_years: '2020-2024', target_price_max: 28000 },
+    { budgetMax: 28000, maxMileage: 75000, location: 'Atlanta, GA (30306)', zip: '30306', radius: 75 }
+  );
+  assert.ok(links.every((l) => !l.url.includes('78701')));
+  assert.ok(links.some((l) => l.site === 'Cars.com' && l.url.includes('zip=30306')));
+  assert.ok(haversineMiles(33.786, -84.3514, 33.9731, -84.486) <= 20);
+});
