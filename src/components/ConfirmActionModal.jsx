@@ -7,8 +7,10 @@ export default function ConfirmActionModal({
   target,
   subject,
   itemCount = 1,
+  recipientsList = null,
   bodyPreview,
   busy = false,
+  busyLabel = 'Executing…',
   onConfirm,
   onCancel,
 }) {
@@ -37,9 +39,11 @@ export default function ConfirmActionModal({
             <div>
               <strong>Action:</strong> {actionLabel}
             </div>
-            <div>
-              <strong>Recipient:</strong> <span className="mono">{target}</span>
-            </div>
+            {target && (
+              <div>
+                <strong>Recipient:</strong> <span className="mono">{target}</span>
+              </div>
+            )}
             {subject && (
               <div>
                 <strong>Subject:</strong> {subject}
@@ -50,25 +54,55 @@ export default function ConfirmActionModal({
             </div>
           </div>
 
-          <div>
-            <p className="section-label" style={{ marginBottom: 6 }}>
-              Message Preview
-            </p>
-            <div
-              style={{
-                whiteSpace: 'pre-wrap',
-                fontSize: 13,
-                background: 'var(--bg-canvas)',
-                border: '1px solid var(--border-hairline)',
-                borderRadius: 8,
-                padding: 12,
-                maxHeight: 220,
-                overflowY: 'auto',
-              }}
-            >
-              {bodyPreview}
+          {Array.isArray(recipientsList) && recipientsList.length > 0 && (
+            <div>
+              <p className="section-label" style={{ marginBottom: 6 }}>
+                Dealers Receiving Emails ({recipientsList.length})
+              </p>
+              <div className="batch-recipients-list">
+                {recipientsList.map((r, i) => (
+                  <div key={i} className="batch-recipient-row">
+                    <div style={{ minWidth: 0 }}>
+                      <strong>{r.dealerName}</strong>
+                      <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{r.vehicleLabel}</div>
+                    </div>
+                    <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                      <div className="mono" style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>
+                        {r.offerLabel}
+                      </div>
+                      <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                        {r.email}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+
+          {bodyPreview && (
+            <div>
+              <p className="section-label" style={{ marginBottom: 6 }}>
+                {Array.isArray(recipientsList) && recipientsList.length > 1
+                  ? 'Sample Email Preview (First Dealer)'
+                  : 'Message Preview'}
+              </p>
+              <div
+                style={{
+                  whiteSpace: 'pre-wrap',
+                  fontSize: 13,
+                  background: 'var(--bg-canvas)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 8,
+                  padding: 12,
+                  maxHeight: 200,
+                  overflowY: 'auto',
+                }}
+              >
+                {bodyPreview}
+              </div>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
             <button
@@ -87,7 +121,7 @@ export default function ConfirmActionModal({
               onClick={onConfirm}
               disabled={busy}
             >
-              {busy ? 'Executing…' : 'Confirm'}
+              {busy ? busyLabel : 'Confirm'}
             </button>
           </div>
         </div>

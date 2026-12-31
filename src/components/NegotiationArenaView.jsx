@@ -18,6 +18,7 @@ import {
   Shield,
   ChevronDown,
   ChevronUp,
+  ListChecks,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
 import { DEALER_GAMES_PLAYBOOK, getDealerTimingIntelligence } from '../../lib/negotiation';
@@ -59,6 +60,7 @@ export default function NegotiationArenaView({
   onInitCopilotPlan,
   onSubmitDealerReply,
   onRecordOutreach,
+  onUpdateContact,
   onOpenSettings,
 }) {
   const [aggression, setAggression] = useState('balanced');
@@ -76,8 +78,10 @@ export default function NegotiationArenaView({
   const [lastSyncedAt, setLastSyncedAt] = useState('');
   const [freshCounterIds, setFreshCounterIds] = useState({});
   const [playbookOpen, setPlaybookOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('all');
   const [pendingAction, setPendingAction] = useState(null);
   const [executingOutreach, setExecutingOutreach] = useState(false);
+  const [batchProgress, setBatchProgress] = useState('');
   const [outreachBanner, setOutreachBanner] = useState(null);
   const autoSyncedRef = useRef(false);
   const timing = useMemo(() => getDealerTimingIntelligence(), []);
@@ -269,6 +273,35 @@ export default function NegotiationArenaView({
     return agentMsgs[agentMsgs.length - 1] || null;
   }
 
+  function getThreadEmail(thread) {
+    return (dealerEmails[thread.id] ?? thread.dealer_email ?? '').trim();
+  }
+
+  function isReadyToSend(thread) {
+    if (thread.mode === 'autonomous_sim') return false;
+    if (!getLatestAgentMessage(thread)) return false;
+    return (
+      thread.status === 'drafting' ||
+      thread.status === 'countered' ||
+      Boolean(freshCounterIds[thread.id])
+    );
+  }
+
+  async function handleSaveEmailOnBlur(thread, rawValue) {
+    const trimmed = String(rawValue || '').trim();
+    const existing = String(thread.dealer_email || '').trim();
+    if (trimmed === existing) return;
+    try {
+      await onUpdateContact?.(thread, { dealer_email: trimmed });
+    } catch {
+      // Quietly ignore transient blur save errors; email stays in local state for send
+    }
+  }
+
+  function toggleStatusFilter(key) {
+    setStatusFilter((prev) => (prev === key ? 'all' : key));
+  }
+
   async function handleAuthorizeGmailInline() {
     setOutreachBanner(null);
     try {
@@ -286,7 +319,7 @@ export default function NegotiationArenaView({
   function openOutreachConfirmation(channel, thread) {
     const latest = getLatestAgentMessage(thread);
     if (!latest) return;
-    const email = (dealerEmails[thread.id] ?? thread.dealer_email ?? '').trim();
+    const email = getThreadEmail(thread);
     const phone = (dealerPhones[thread.id] ?? thread.dealer_phone ?? '').trim();
     const ctx = getThreadSyncContext(thread);
     const subject = ctx.lastSubject || `Out-The-Door Offer — ${thread.vehicle_label}`;
@@ -309,6 +342,7 @@ export default function NegotiationArenaView({
       body: latest.content,
       threadId: ctx.threadId,
       inReplyTo: ctx.lastRfcMessageId,
+      itemCount: 1,
       title:
         channel === 'gmail_send'
           ? isInThread
@@ -330,13 +364,154 @@ export default function NegotiationArenaView({
     });
   }
 
+  function openBatchOutreachConfirmation(mode, readyThreads) {
+    if (!readyThreads.length) {
+      setOutreachBanner({
+        type: 'info',
+        text: 'Enter at least one dealer email in the Status Tracker below to enable one-tap send.',
+      });
+      return;
+    }
+
+    const items = readyThreads.map((thread) => {
+      const latest = getLatestAgentMessage(thread);
+      const target = getThreadEmail(thread);
+      const ctx = getThreadSyncContext(thread);
+      const subject = ctx.lastSubject || `Out-The-Door Offer — ${thread.vehicle_label}`;
+      const offerOtd = latest?.offer_otd || thread.target_otd;
+      return {
+        thread,
+        target,
+        subject,
+        body: latest.content,
+        threadId: ctx.threadId,
+        inReplyTo: ctx.lastRfcMessageId,
+        offerLabel: offerOtd ? `${fmtMoney(offerOtd)} OTD` : 'Tailored Offer',
+      };
+    });
+
+    const recipientsList = items.map((item) => ({
+      dealerName: item.thread.dealer_name,
+      vehicleLabel: item.thread.vehicle_label,
+      email: item.target,
+      offerLabel: item.offerLabel,
+    }));
+
+    const isSend = mode === 'batch_gmail_send';
+    setPendingAction({
+      channel: mode,
+      items,
+      recipientsList,
+      itemCount: items.length,
+      target: `${items.length} dealer${items.length === 1 ? '' : 's'}`,
+      subject: items.length === 1 ? items[0].subject : 'Tailored Out-The-Door Offer per Dealer',
+      body: items[0].body,
+      title: isSend
+        ? `Confirm Send All Ready Emails (${items.length})`
+        : `Confirm Save All Ready Drafts (${items.length})`,
+      actionLabel: isSend
+        ? `Send ${items.length} tailored negotiation email${items.length === 1 ? '' : 's'} from your Gmail account`
+        : `Save ${items.length} tailored draft${items.length === 1 ? '' : 's'} in your Gmail Drafts folder`,
+    });
+  }
+
   async function confirmOutreach() {
     if (!pendingAction) return;
     setExecutingOutreach(true);
+    setBatchProgress('');
     setOutreachBanner(null);
     try {
       const { channel, thread, target, subject, body, threadId, inReplyTo } = pendingAction;
-      if (channel === 'gmail_draft') {
+      if (channel === 'batch_gmail_send' || channel === 'batch_gmail_draft') {
+        const isSend = channel === 'batch_gmail_send';
+        const items = pendingAction.items || [];
+        let okCount = 0;
+        const failures = [];
+
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          setBatchProgress(`${isSend ? 'Sending' : 'Drafting'} ${i + 1} of ${items.length}…`);
+          try {
+            if (isSend) {
+              const res = await sendGmailMessage({
+                to: item.target,
+                subject: item.subject,
+                bodyText: item.body,
+                threadId: item.threadId,
+                inReplyTo: item.inReplyTo,
+              });
+              setGmailAuthed(true);
+              await onRecordOutreach(
+                item.thread,
+                {
+                  channel: 'gmail',
+                  action: item.threadId ? 'replied_in_thread' : 'sent_email',
+                  recipient: item.target,
+                  id: res?.id || '',
+                  threadId: res?.threadId || item.threadId || '',
+                  subject: item.subject,
+                  timestamp: new Date().toISOString(),
+                },
+                {
+                  dealer_email: item.target,
+                  ...(item.thread.status === 'drafting' || item.thread.status === 'countered'
+                    ? { status: 'active' }
+                    : {}),
+                }
+              );
+              setFreshCounterIds((prev) => {
+                const next = { ...prev };
+                delete next[item.thread.id];
+                return next;
+              });
+            } else {
+              const res = await createGmailDraft({
+                to: item.target,
+                subject: item.subject,
+                bodyText: item.body,
+                threadId: item.threadId,
+                inReplyTo: item.inReplyTo,
+              });
+              setGmailAuthed(true);
+              await onRecordOutreach(
+                item.thread,
+                {
+                  channel: 'gmail',
+                  action: 'draft_created',
+                  recipient: item.target,
+                  id: res?.messageId || res?.id || '',
+                  threadId: res?.threadId || item.threadId || '',
+                  subject: item.subject,
+                  timestamp: new Date().toISOString(),
+                },
+                { dealer_email: item.target }
+              );
+            }
+            okCount += 1;
+          } catch (itemErr) {
+            failures.push(`${item.thread.dealer_name}: ${itemErr.message}`);
+          }
+        }
+
+        if (failures.length === 0) {
+          setOutreachBanner({
+            type: 'success',
+            text: isSend
+              ? `Sent ${okCount} negotiation email${okCount === 1 ? '' : 's'} via Gmail! All sent threads are now Awaiting Reply — tap "Sync Dealer Replies" anytime to pull responses automatically.`
+              : `Saved ${okCount} draft${okCount === 1 ? '' : 's'} in your Gmail Drafts folder.`,
+          });
+        } else if (okCount > 0) {
+          setOutreachBanner({
+            type: 'error',
+            text: `${isSend ? 'Sent' : 'Drafted'} ${okCount} of ${items.length}. Failed: ${failures.join(' | ')}`,
+          });
+        } else {
+          setOutreachBanner({
+            type: 'error',
+            text: `Batch ${isSend ? 'send' : 'draft'} failed: ${failures.join(' | ')}`,
+          });
+        }
+      } else if (channel === 'gmail_draft') {
         const res = await createGmailDraft({
           to: target,
           subject,
@@ -384,7 +559,9 @@ export default function NegotiationArenaView({
           },
           {
             dealer_email: target,
-            ...(thread.status === 'drafting' ? { status: 'active' } : {}),
+            ...(thread.status === 'drafting' || thread.status === 'countered'
+              ? { status: 'active' }
+              : {}),
           }
         );
         setFreshCounterIds((prev) => {
@@ -426,11 +603,30 @@ export default function NegotiationArenaView({
       setOutreachBanner({ type: 'error', text: err.message });
     } finally {
       setExecutingOutreach(false);
+      setBatchProgress('');
     }
   }
 
   const activeThreads = negotiations || [];
   const hasSimulatedThreads = activeThreads.some((t) => t.mode === 'autonomous_sim');
+  const readyWithEmail = activeThreads.filter((t) => isReadyToSend(t) && Boolean(getThreadEmail(t)));
+  const needsEmailThreads = activeThreads.filter((t) => isReadyToSend(t) && !getThreadEmail(t));
+  const awaitingThreads = activeThreads.filter(
+    (t) => t.mode !== 'autonomous_sim' && t.status === 'active' && !freshCounterIds[t.id]
+  );
+  const closedThreads = activeThreads.filter(
+    (t) => t.status === 'accepted' || t.status === 'walked_away'
+  );
+  const filteredThreads =
+    statusFilter === 'ready'
+      ? readyWithEmail
+      : statusFilter === 'needs_email'
+      ? needsEmailThreads
+      : statusFilter === 'awaiting'
+      ? awaitingThreads
+      : statusFilter === 'closed'
+      ? closedThreads
+      : activeThreads;
   const realNegotiatedThreads = activeThreads.filter(
     (t) => t.mode !== 'autonomous_sim' && (t.rounds_completed > 0 || t.savings_achieved > 0)
   );
@@ -751,266 +947,447 @@ export default function NegotiationArenaView({
           </div>
         </div>
       ) : (
-        <div className="arena-grid">
-          {activeThreads.map((thread) => {
-            const isSimulated = thread.mode === 'autonomous_sim';
-            const saved = Math.max(0, thread.initial_otd - thread.current_dealer_otd);
-            const latestAgent = getLatestAgentMessage(thread);
-            const currentEmail = dealerEmails[thread.id] ?? thread.dealer_email ?? '';
-            const currentPhone = dealerPhones[thread.id] ?? thread.dealer_phone ?? '';
-            const syncCtx = getThreadSyncContext(thread);
-            const isLinked = Boolean(syncCtx.threadId);
-            const hasFreshCounter = Boolean(freshCounterIds[thread.id]);
-            const smsHref =
-              currentPhone && latestAgent
-                ? `sms:${encodeURIComponent(currentPhone)}?body=${encodeURIComponent(latestAgent.content)}`
-                : null;
-
-            return (
-              <article key={thread.id} className="panel thread-card">
-                <div className="panel-header">
-                  <div style={{ minWidth: 0 }}>
-                    <h3 className="panel-title">{thread.dealer_name}</h3>
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                      {thread.vehicle_label} ·{' '}
-                      {isSimulated
-                        ? `Simulated ${thread.rounds_completed}-round preview`
-                        : thread.rounds_completed === 0
-                        ? 'Opening offer (not sent yet)'
-                        : `${thread.rounds_completed} real round${thread.rounds_completed === 1 ? '' : 's'}`}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                    {isLinked && (
-                      <span className="badge badge-green" title="Linked to your Gmail thread">
-                        <Link2 size={11} /> Thread Linked
-                      </span>
-                    )}
-                    {!isSimulated && saved > 0 && (
-                      <span className="badge badge-green mono">
-                        <TrendingDown size={12} /> -{fmtMoney(saved)}
-                      </span>
-                    )}
-                    <span className={`badge ${statusBadge(thread)}`}>{statusLabel(thread)}</span>
-                  </div>
+        <>
+          {/* Simple Status Tracker + 1-Tap Send All Ready */}
+          <div className="panel" style={{ marginBottom: 18 }}>
+            <div className="panel-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <h2 className="panel-title">
+                  <ListChecks size={16} /> Simple Status Tracker
+                </h2>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                  Enter dealer emails once (auto-saved) and send all ready offers in one tap.
                 </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  id="btn-send-all-ready"
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={readyWithEmail.length === 0 || executingOutreach}
+                  onClick={() => openBatchOutreachConfirmation('batch_gmail_send', readyWithEmail)}
+                >
+                  <Send size={13} />
+                  Send All Ready ({readyWithEmail.length})
+                </button>
+                <button
+                  id="btn-draft-all-ready"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={readyWithEmail.length === 0 || executingOutreach}
+                  onClick={() => openBatchOutreachConfirmation('batch_gmail_draft', readyWithEmail)}
+                >
+                  <FileEdit size={13} />
+                  Draft All ({readyWithEmail.length})
+                </button>
+              </div>
+            </div>
 
-                {hasFreshCounter && (
-                  <div
-                    style={{
-                      padding: '8px 16px',
-                      background: 'var(--success-soft)',
-                      color: 'var(--success)',
-                      fontSize: 12.5,
-                      fontWeight: 600,
-                      borderBottom: '1px solid var(--border-hairline)',
-                    }}
-                  >
-                    New dealer email synced — counter-offer drafted below. Tap &ldquo;Send Reply in
-                    Thread&rdquo; when ready.
-                  </div>
-                )}
+            <div className="panel-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="tracker-stats-grid">
+                <button
+                  id="tracker-filter-ready"
+                  type="button"
+                  className={`tracker-stat-tile ${statusFilter === 'ready' ? 'active' : ''}`}
+                  onClick={() => toggleStatusFilter('ready')}
+                >
+                  <span>Ready to Send</span>
+                  <strong style={{ color: readyWithEmail.length > 0 ? 'var(--success)' : undefined }}>
+                    {readyWithEmail.length}
+                  </strong>
+                </button>
+                <button
+                  id="tracker-filter-needs-email"
+                  type="button"
+                  className={`tracker-stat-tile ${statusFilter === 'needs_email' ? 'active' : ''}`}
+                  onClick={() => toggleStatusFilter('needs_email')}
+                >
+                  <span>Needs Email</span>
+                  <strong style={{ color: needsEmailThreads.length > 0 ? 'var(--amber)' : undefined }}>
+                    {needsEmailThreads.length}
+                  </strong>
+                </button>
+                <button
+                  id="tracker-filter-awaiting"
+                  type="button"
+                  className={`tracker-stat-tile ${statusFilter === 'awaiting' ? 'active' : ''}`}
+                  onClick={() => toggleStatusFilter('awaiting')}
+                >
+                  <span>Awaiting Reply</span>
+                  <strong>{awaitingThreads.length}</strong>
+                </button>
+                <button
+                  id="tracker-filter-closed"
+                  type="button"
+                  className={`tracker-stat-tile ${statusFilter === 'closed' ? 'active' : ''}`}
+                  onClick={() => toggleStatusFilter('closed')}
+                >
+                  <span>Closed / Won</span>
+                  <strong>{closedThreads.length}</strong>
+                </button>
+              </div>
 
-                <div className="otd-ladder">
-                  <div className="otd-step">
-                    <span>Initial OTD</span>
-                    <strong>{fmtMoney(thread.initial_otd)}</strong>
-                  </div>
-                  <div className="otd-step">
-                    <span>Current OTD</span>
-                    <strong style={{ color: 'var(--accent)' }}>
-                      {fmtMoney(thread.current_dealer_otd)}
-                    </strong>
-                  </div>
-                  <div className="otd-step">
-                    <span>Target OTD</span>
-                    <strong style={{ color: 'var(--success)' }}>{fmtMoney(thread.target_otd)}</strong>
-                  </div>
-                  <div className="otd-step">
-                    <span>Walk-Away</span>
-                    <strong style={{ color: 'var(--danger)' }}>
-                      {fmtMoney(thread.walk_away_otd)}
-                    </strong>
-                  </div>
-                </div>
+              <div className="tracker-rows">
+                {activeThreads.map((thread) => {
+                  const rowEmail = dealerEmails[thread.id] ?? thread.dealer_email ?? '';
+                  const trimmedEmail = rowEmail.trim();
+                  const ready = isReadyToSend(thread);
+                  const rowBadgeClass =
+                    thread.mode === 'autonomous_sim'
+                      ? 'badge-amber'
+                      : ready && !trimmedEmail
+                      ? 'badge-amber'
+                      : ready && trimmedEmail
+                      ? 'badge-green'
+                      : statusBadge(thread);
+                  const rowBadgeText =
+                    thread.mode === 'autonomous_sim'
+                      ? 'Practice Sim'
+                      : ready && !trimmedEmail
+                      ? 'Needs Email'
+                      : ready && trimmedEmail
+                      ? 'Ready to Send'
+                      : statusLabel(thread);
 
-                {thread.leverage_points?.length > 0 && (
-                  <div
-                    style={{
-                      padding: '10px 18px',
-                      borderBottom: '1px solid var(--border-hairline)',
-                      fontSize: 12.5,
-                      color: 'var(--ink-secondary)',
-                    }}
-                  >
-                    <strong>Active Leverage:</strong> {thread.leverage_points.join(' · ')}
-                  </div>
-                )}
-
-                <div className="transcript">
-                  {(thread.messages || []).map((msg, idx) => {
-                    const copyId = `${thread.id}-${idx}`;
-                    return (
-                      <div key={idx} className={`turn-box ${msg.sender}`}>
-                        <div className="turn-meta">
-                          <span>
-                            <strong>
-                              {msg.sender === 'agent' ? 'AutoScout Agent' : thread.dealer_name}
-                            </strong>{' '}
-                            · Round {msg.round} ·{' '}
-                            <span className="mono">{(msg.action || '').replace(/_/g, ' ')}</span>
-                            {msg.source === 'gmail_sync' && (
-                              <span className="badge badge-green" style={{ marginLeft: 6 }}>
-                                Synced from Gmail
-                              </span>
-                            )}
-                          </span>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            {msg.offer_otd && (
-                              <strong className="mono">{fmtMoney(msg.offer_otd)} OTD</strong>
-                            )}
-                            {msg.sender === 'agent' && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                style={{ padding: '2px 6px' }}
-                                onClick={() => copyMessage(copyId, msg.content)}
-                              >
-                                {copiedKey === copyId ? <Check size={12} /> : <Copy size={12} />}
-                              </button>
-                            )}
-                          </span>
+                  return (
+                    <div key={`tracker-${thread.id}`} className="tracker-row">
+                      <div className="tracker-row-dealer">
+                        <strong>{thread.dealer_name}</strong>
+                        <span>{thread.vehicle_label}</span>
+                      </div>
+                      <input
+                        id={`tracker-email-${thread.id}`}
+                        type="email"
+                        className="input tracker-email-input"
+                        placeholder="Add dealer email for 1-tap send…"
+                        value={rowEmail}
+                        onChange={(e) =>
+                          setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
+                        }
+                        onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
+                      />
+                      <div className="tracker-row-otd">
+                        <div>
+                          <strong>{fmtMoney(thread.current_dealer_otd)}</strong>
                         </div>
-                        <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
-                        {msg.tactics_detected && msg.tactics_detected.length > 0 && (
-                          <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                            {msg.tactics_detected.map((t, ti) => (
-                              <span key={ti} className="badge badge-red">
-                                <ShieldAlert size={11} /> {t}
+                        <div style={{ fontSize: 11, color: 'var(--success)' }}>
+                          Target {fmtMoney(thread.target_otd)}
+                        </div>
+                      </div>
+                      <span className={`badge ${rowBadgeClass}`}>{rowBadgeText}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {statusFilter !== 'all' && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                marginBottom: 12,
+                fontSize: 13,
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              <span>
+                Showing <strong>{filteredThreads.length}</strong> of{' '}
+                <strong>{activeThreads.length}</strong> dealer
+                {activeThreads.length === 1 ? '' : 's'}
+              </span>
+              <button
+                id="btn-clear-status-filter"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setStatusFilter('all')}
+              >
+                Show All Dealers
+              </button>
+            </div>
+          )}
+
+          {filteredThreads.length === 0 ? (
+            <div className="panel panel-pad" style={{ textAlign: 'center', padding: '28px 18px' }}>
+              <p style={{ margin: '0 0 12px', color: 'var(--ink-secondary)' }}>
+                No dealers currently match this status filter.
+              </p>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setStatusFilter('all')}
+              >
+                Show All Dealers ({activeThreads.length})
+              </button>
+            </div>
+          ) : (
+            <div className="arena-grid">
+              {filteredThreads.map((thread) => {
+                const isSimulated = thread.mode === 'autonomous_sim';
+                const saved = Math.max(0, thread.initial_otd - thread.current_dealer_otd);
+                const latestAgent = getLatestAgentMessage(thread);
+                const currentEmail = dealerEmails[thread.id] ?? thread.dealer_email ?? '';
+                const currentPhone = dealerPhones[thread.id] ?? thread.dealer_phone ?? '';
+                const syncCtx = getThreadSyncContext(thread);
+                const isLinked = Boolean(syncCtx.threadId);
+                const hasFreshCounter = Boolean(freshCounterIds[thread.id]);
+                const smsHref =
+                  currentPhone && latestAgent
+                    ? `sms:${encodeURIComponent(currentPhone)}?body=${encodeURIComponent(latestAgent.content)}`
+                    : null;
+
+                return (
+                  <article key={thread.id} className="panel thread-card">
+                    <div className="panel-header">
+                      <div style={{ minWidth: 0 }}>
+                        <h3 className="panel-title">{thread.dealer_name}</h3>
+                        <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                          {thread.vehicle_label} ·{' '}
+                          {isSimulated
+                            ? `Simulated ${thread.rounds_completed}-round preview`
+                            : thread.rounds_completed === 0
+                            ? 'Opening offer (not sent yet)'
+                            : `${thread.rounds_completed} real round${thread.rounds_completed === 1 ? '' : 's'}`}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        {isLinked && (
+                          <span className="badge badge-green" title="Linked to your Gmail thread">
+                            <Link2 size={11} /> Thread Linked
+                          </span>
+                        )}
+                        {!isSimulated && saved > 0 && (
+                          <span className="badge badge-green mono">
+                            <TrendingDown size={12} /> -{fmtMoney(saved)}
+                          </span>
+                        )}
+                        <span className={`badge ${statusBadge(thread)}`}>{statusLabel(thread)}</span>
+                      </div>
+                    </div>
+
+                    {hasFreshCounter && (
+                      <div
+                        style={{
+                          padding: '8px 16px',
+                          background: 'var(--success-soft)',
+                          color: 'var(--success)',
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          borderBottom: '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        New dealer email synced — counter-offer drafted below. Tap &ldquo;Send Reply in
+                        Thread&rdquo; when ready.
+                      </div>
+                    )}
+
+                    <div className="otd-ladder">
+                      <div className="otd-step">
+                        <span>Initial OTD</span>
+                        <strong>{fmtMoney(thread.initial_otd)}</strong>
+                      </div>
+                      <div className="otd-step">
+                        <span>Current OTD</span>
+                        <strong style={{ color: 'var(--accent)' }}>
+                          {fmtMoney(thread.current_dealer_otd)}
+                        </strong>
+                      </div>
+                      <div className="otd-step">
+                        <span>Target OTD</span>
+                        <strong style={{ color: 'var(--success)' }}>{fmtMoney(thread.target_otd)}</strong>
+                      </div>
+                      <div className="otd-step">
+                        <span>Walk-Away</span>
+                        <strong style={{ color: 'var(--danger)' }}>
+                          {fmtMoney(thread.walk_away_otd)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {thread.leverage_points?.length > 0 && (
+                      <div
+                        style={{
+                          padding: '10px 18px',
+                          borderBottom: '1px solid var(--border-hairline)',
+                          fontSize: 12.5,
+                          color: 'var(--ink-secondary)',
+                        }}
+                      >
+                        <strong>Active Leverage:</strong> {thread.leverage_points.join(' · ')}
+                      </div>
+                    )}
+
+                    <div className="transcript">
+                      {(thread.messages || []).map((msg, idx) => {
+                        const copyId = `${thread.id}-${idx}`;
+                        return (
+                          <div key={idx} className={`turn-box ${msg.sender}`}>
+                            <div className="turn-meta">
+                              <span>
+                                <strong>
+                                  {msg.sender === 'agent' ? 'AutoScout Agent' : thread.dealer_name}
+                                </strong>{' '}
+                                · Round {msg.round} ·{' '}
+                                <span className="mono">{(msg.action || '').replace(/_/g, ' ')}</span>
+                                {msg.source === 'gmail_sync' && (
+                                  <span className="badge badge-green" style={{ marginLeft: 6 }}>
+                                    Synced from Gmail
+                                  </span>
+                                )}
+                              </span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                {msg.offer_otd && (
+                                  <strong className="mono">{fmtMoney(msg.offer_otd)} OTD</strong>
+                                )}
+                                {msg.sender === 'agent' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    style={{ padding: '2px 6px' }}
+                                    onClick={() => copyMessage(copyId, msg.content)}
+                                  >
+                                    {copiedKey === copyId ? <Check size={12} /> : <Copy size={12} />}
+                                  </button>
+                                )}
+                              </span>
+                            </div>
+                            <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
+                            {msg.tactics_detected && msg.tactics_detected.length > 0 && (
+                              <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                                {msg.tactics_detected.map((t, ti) => (
+                                  <span key={ti} className="badge badge-red">
+                                    <ShieldAlert size={11} /> {t}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {msg.rationale && <div className="turn-rationale">{msg.rationale}</div>}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Real Gmail In-Thread Send, Sync & SMS Controls */}
+                    {latestAgent && (
+                      <div className="outreach-bar">
+                        <div className="field-grid" style={{ gap: 8 }}>
+                          <input
+                            id={`email-${thread.id}`}
+                            type="email"
+                            className="input"
+                            style={{ padding: '6px 9px', fontSize: 13 }}
+                            placeholder="Dealer email (used to send & sync replies)"
+                            value={currentEmail}
+                            onChange={(e) =>
+                              setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
+                            }
+                            onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
+                          />
+                          <input
+                            id={`phone-${thread.id}`}
+                            className="input mono"
+                            style={{ padding: '6px 9px', fontSize: 13 }}
+                            placeholder="Dealer phone (optional SMS)"
+                            value={currentPhone}
+                            onChange={(e) =>
+                              setDealerPhones((prev) => ({ ...prev, [thread.id]: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            id={`btn-gmail-send-${thread.id}`}
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => openOutreachConfirmation('gmail_send', thread)}
+                          >
+                            <Mail size={13} /> {isLinked ? 'Send Reply in Thread' : 'Send via Gmail'}
+                          </button>
+                          <button
+                            id={`btn-gmail-draft-${thread.id}`}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => openOutreachConfirmation('gmail_draft', thread)}
+                          >
+                            <FileEdit size={13} /> Save Draft
+                          </button>
+                          <button
+                            id={`btn-sync-thread-${thread.id}`}
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={syncingThreadId === thread.id}
+                            onClick={() => handleSyncCard(thread)}
+                          >
+                            <RefreshCw size={13} />
+                            {syncingThreadId === thread.id ? 'Syncing…' : 'Sync Replies'}
+                          </button>
+                          {smsHref && (
+                            <a href={smsHref} className="btn btn-ghost btn-sm">
+                              <Smartphone size={13} /> SMS
+                            </a>
+                          )}
+                        </div>
+                        {thread.outreach_log?.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                            {thread.outreach_log.slice(-3).map((entry, oi) => (
+                              <span key={oi} className="badge badge-neutral">
+                                {entry.channel.toUpperCase()}: {entry.action.replace(/_/g, ' ')}
                               </span>
                             ))}
                           </div>
                         )}
-                        {msg.rationale && <div className="turn-rationale">{msg.rationale}</div>}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Real Gmail In-Thread Send, Sync & SMS Controls */}
-                {latestAgent && (
-                  <div className="outreach-bar">
-                    <div className="field-grid" style={{ gap: 8 }}>
-                      <input
-                        id={`email-${thread.id}`}
-                        className="input"
-                        style={{ padding: '6px 9px', fontSize: 13 }}
-                        placeholder="Dealer email (used to send & sync replies)"
-                        value={currentEmail}
-                        onChange={(e) =>
-                          setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
-                        }
-                      />
-                      <input
-                        id={`phone-${thread.id}`}
-                        className="input mono"
-                        style={{ padding: '6px 9px', fontSize: 13 }}
-                        placeholder="Dealer phone (optional SMS)"
-                        value={currentPhone}
-                        onChange={(e) =>
-                          setDealerPhones((prev) => ({ ...prev, [thread.id]: e.target.value }))
-                        }
-                      />
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        id={`btn-gmail-send-${thread.id}`}
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => openOutreachConfirmation('gmail_send', thread)}
-                      >
-                        <Mail size={13} /> {isLinked ? 'Send Reply in Thread' : 'Send via Gmail'}
-                      </button>
-                      <button
-                        id={`btn-gmail-draft-${thread.id}`}
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => openOutreachConfirmation('gmail_draft', thread)}
-                      >
-                        <FileEdit size={13} /> Save Draft
-                      </button>
-                      <button
-                        id={`btn-sync-thread-${thread.id}`}
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={syncingThreadId === thread.id}
-                        onClick={() => handleSyncCard(thread)}
-                      >
-                        <RefreshCw size={13} />
-                        {syncingThreadId === thread.id ? 'Syncing…' : 'Sync Replies'}
-                      </button>
-                      {smsHref && (
-                        <a href={smsHref} className="btn btn-ghost btn-sm">
-                          <Smartphone size={13} /> SMS
-                        </a>
-                      )}
-                    </div>
-                    {thread.outreach_log?.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                        {thread.outreach_log.slice(-3).map((entry, oi) => (
-                          <span key={oi} className="badge badge-neutral">
-                            {entry.channel.toUpperCase()}: {entry.action.replace(/_/g, ' ')}
-                          </span>
-                        ))}
                       </div>
                     )}
-                  </div>
-                )}
 
-                {/* Collapsible Fallback for Phone / SMS Quotes (no copy/paste required for Gmail!) */}
-                <div className="copilot-box">
-                  <details>
-                    <summary
-                      style={{
-                        cursor: 'pointer',
-                        fontSize: 12.5,
-                        fontWeight: 600,
-                        color: 'var(--ink-secondary)',
-                      }}
-                    >
-                      Log a phone call or text quote manually
-                    </summary>
-                    <div className="responsive-row-form" style={{ marginTop: 10 }}>
-                      <input
-                        id={`copilot-input-${thread.vehicle_id}`}
-                        className="input"
-                        placeholder="e.g., Dealer called with $26,800 OTD..."
-                        value={replyInputs[thread.vehicle_id] || ''}
-                        onChange={(e) =>
-                          setReplyInputs((prev) => ({
-                            ...prev,
-                            [thread.vehicle_id]: e.target.value,
-                          }))
-                        }
-                      />
-                      <button
-                        id={`btn-copilot-send-${thread.vehicle_id}`}
-                        className="btn btn-primary btn-sm"
-                        disabled={
-                          submittingId === thread.vehicle_id ||
-                          !(replyInputs[thread.vehicle_id] || '').trim()
-                        }
-                        onClick={() => handleDealerReply(thread)}
-                      >
-                        <Send size={13} /> Draft Counter
-                      </button>
+                    {/* Collapsible Fallback for Phone / SMS Quotes (no copy/paste required for Gmail!) */}
+                    <div className="copilot-box">
+                      <details>
+                        <summary
+                          style={{
+                            cursor: 'pointer',
+                            fontSize: 12.5,
+                            fontWeight: 600,
+                            color: 'var(--ink-secondary)',
+                          }}
+                        >
+                          Log a phone call or text quote manually
+                        </summary>
+                        <div className="responsive-row-form" style={{ marginTop: 10 }}>
+                          <input
+                            id={`copilot-input-${thread.vehicle_id}`}
+                            className="input"
+                            placeholder="e.g., Dealer called with $26,800 OTD..."
+                            value={replyInputs[thread.vehicle_id] || ''}
+                            onChange={(e) =>
+                              setReplyInputs((prev) => ({
+                                ...prev,
+                                [thread.vehicle_id]: e.target.value,
+                              }))
+                            }
+                          />
+                          <button
+                            id={`btn-copilot-send-${thread.vehicle_id}`}
+                            className="btn btn-primary btn-sm"
+                            disabled={
+                              submittingId === thread.vehicle_id ||
+                              !(replyInputs[thread.vehicle_id] || '').trim()
+                            }
+                            onClick={() => handleDealerReply(thread)}
+                          >
+                            <Send size={13} /> Draft Counter
+                          </button>
+                        </div>
+                      </details>
                     </div>
-                  </details>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       <ConfirmActionModal
@@ -1019,9 +1396,11 @@ export default function NegotiationArenaView({
         actionLabel={pendingAction?.actionLabel || ''}
         target={pendingAction?.target || ''}
         subject={pendingAction?.subject || ''}
-        itemCount={1}
+        itemCount={pendingAction?.itemCount || 1}
+        recipientsList={pendingAction?.recipientsList || null}
         bodyPreview={pendingAction?.body || ''}
         busy={executingOutreach}
+        busyLabel={batchProgress || 'Executing…'}
         onConfirm={confirmOutreach}
         onCancel={() => setPendingAction(null)}
       />

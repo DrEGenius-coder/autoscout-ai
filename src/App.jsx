@@ -488,6 +488,15 @@ export default function App() {
     });
   }
 
+  async function handleUpdateNegotiationContact(thread, updates) {
+    const u = await ensureSignedIn();
+    if (!u) return thread;
+    return await saveNegotiationDoc(u.uid, {
+      ...thread,
+      ...updates,
+    });
+  }
+
   async function handleSaveInspection(inspectionPayload) {
     const u = await ensureSignedIn();
     if (!u) return;
@@ -687,6 +696,7 @@ export default function App() {
             onInitCopilotPlan={handleInitCopilotPlan}
             onSubmitDealerReply={handleSubmitDealerReply}
             onRecordOutreach={handleRecordOutreach}
+            onUpdateContact={handleUpdateNegotiationContact}
             onOpenSettings={() => setSettingsOpen(true)}
           />
         )}
