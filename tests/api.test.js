@@ -114,14 +114,44 @@ test('buildMarketplaceLinks creates pre-filtered search URLs for major car marke
   assert.ok(links.some((l) => l.site === 'Cars.com' && l.url.includes('zip=78701')));
 });
 
-import { haversineMiles } from '../lib/finder.js';
+import { getModelGuide } from '../lib/catalog.js';
+import { filterListingsByRadius, haversineMiles } from '../lib/finder.js';
 
 test('buildMarketplaceLinks uses exact user ZIP without falling back to Texas', () => {
   const links = buildMarketplaceLinks(
     { make: 'Toyota', model: 'RAV4', recommended_years: '2020-2024', target_price_max: 28000 },
-    { budgetMax: 28000, maxMileage: 75000, location: 'Atlanta, GA (30306)', zip: '30306', radius: 75 }
+    { budgetMax: 28000, maxMileage: 75000, location: 'Atlanta, GA (30306)', zip: '30306', radius: 35 }
   );
   assert.ok(links.every((l) => !l.url.includes('78701')));
   assert.ok(links.some((l) => l.site === 'Cars.com' && l.url.includes('zip=30306')));
   assert.ok(haversineMiles(33.786, -84.3514, 33.9731, -84.486) <= 20);
 });
+
+test('filterListingsByRadius strictly enforces chosen radius and excludes distant out-of-state listings', () => {
+  const listings = [
+    { id: 'atl-1', location: 'Decatur, GA', distance_miles: 6 },
+    { id: 'atl-2', location: 'Marietta, GA', distance_miles: 19 },
+    { id: 'atl-3', location: 'Alpharetta, GA', distance_miles: 28 },
+    { id: 'far-1', location: 'Clemson, SC', distance_miles: 107 },
+  ];
+  const within35 = filterListingsByRadius(listings, 35);
+  assert.equal(within35.length, 3);
+  assert.ok(within35.every((l) => l.id !== 'far-1'));
+
+  const within75 = filterListingsByRadius(listings, 75);
+  assert.equal(within75.length, 3);
+  assert.ok(within75.every((l) => l.id !== 'far-1'));
+});
+
+test('getModelGuide returns Trim Level Breakdown, Safety Awards, and Major Expert Reviews', () => {
+  const rav4 = getModelGuide('Toyota', 'RAV4');
+  assert.equal(rav4.found, true);
+  assert.ok(rav4.safety_awards.iihs.includes('IIHS'));
+  assert.ok(rav4.safety_awards.nhtsa_stars.includes('5-Star'));
+  assert.ok(rav4.major_reviews.consumer_reports.length > 10);
+  assert.ok(rav4.major_reviews.car_and_driver.length > 10);
+  assert.ok(rav4.major_reviews.edmunds_kbb.length > 10);
+  assert.ok(rav4.trim_guide.length >= 3);
+  assert.ok(rav4.trim_guide.some((t) => t.recommended === true));
+});
+

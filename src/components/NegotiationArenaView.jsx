@@ -243,8 +243,7 @@ export default function NegotiationArenaView({
         <div className="arena-controls">
           <select
             id="arena-aggression"
-            className="select"
-            style={{ width: 192 }}
+            className="select responsive-select"
             value={aggression}
             onChange={(e) => setAggression(e.target.value)}
           >
@@ -255,8 +254,7 @@ export default function NegotiationArenaView({
 
           <select
             id="arena-rounds"
-            className="select"
-            style={{ width: 132 }}
+            className="select responsive-select-sm"
             value={maxRounds}
             onChange={(e) => setMaxRounds(e.target.value)}
           >

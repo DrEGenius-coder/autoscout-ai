@@ -14,8 +14,11 @@ import {
   ChevronDown,
   ChevronUp,
   Highlighter,
+  BookOpen,
+  ShieldCheck,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
+import { getModelGuide } from '../../lib/catalog';
 import RichMessage from './RichMessage';
 
 const BODY_OPTIONS = [
@@ -73,6 +76,7 @@ export default function ConciergeView({
   onAddHighlightedModel,
   onRemoveConsideredModel,
   onFindCarsForConsidered,
+  onOpenModelGuide,
 }) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -355,6 +359,7 @@ export default function ConciergeView({
                         const key = modelKey(sm);
                         const isSaved = consideredSet.has(key);
                         const busy = addingModelKey === key;
+                        const guide = getModelGuide(sm.make, sm.model);
                         return (
                           <div
                             key={`${key}-${si}`}
@@ -380,28 +385,45 @@ export default function ConciergeView({
                               )}
                             </div>
 
+                            {guide.found && guide.safety_awards?.iihs && (
+                              <div className="safety-mini-line">
+                                <ShieldCheck size={12} style={{ flexShrink: 0 }} />
+                                <span>{guide.safety_awards.iihs}</span>
+                              </div>
+                            )}
+
                             {sm.expert_note && (
                               <p className="model-pick-note">{sm.expert_note}</p>
                             )}
 
-                            <button
-                              id={`btn-pick-${slugId(key)}-${si}`}
-                              type="button"
-                              className={`btn btn-sm ${isSaved ? 'btn-primary' : 'btn-secondary'}`}
-                              style={{ width: '100%', marginTop: 'auto' }}
-                              disabled={busy}
-                              onClick={() => handleToggleSuggestedModel(sm)}
-                            >
-                              {isSaved ? (
-                                <>
-                                  <Check size={13} /> In Consideration
-                                </>
-                              ) : (
-                                <>
-                                  <Plus size={13} /> Add to Consideration
-                                </>
-                              )}
-                            </button>
+                            <div className="model-pick-actions">
+                              <button
+                                id={`btn-pick-${slugId(key)}-${si}`}
+                                type="button"
+                                className={`btn btn-sm ${isSaved ? 'btn-primary' : 'btn-secondary'}`}
+                                style={{ flex: 1 }}
+                                disabled={busy}
+                                onClick={() => handleToggleSuggestedModel(sm)}
+                              >
+                                {isSaved ? (
+                                  <>
+                                    <Check size={13} /> Saved
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus size={13} /> Consider
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                title="View Trim Levels, Safety Awards & Expert Reviews"
+                                onClick={() => onOpenModelGuide?.(sm.make, sm.model)}
+                              >
+                                <BookOpen size={13} /> Trims &amp; Reviews
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -430,7 +452,7 @@ export default function ConciergeView({
               id="chat-input"
               className="textarea"
               rows={1}
-              placeholder="Ask for reliable SUVs under $25k, compare models, paste a listing URL, or check a VIN..."
+              placeholder="Ask for reliable SUVs under $25k, compare trims, or paste a listing..."
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -465,14 +487,14 @@ export default function ConciergeView({
               {consideredModels.length === 0 ? (
                 <div className="inline-note" style={{ margin: 0 }}>
                   No models saved yet. Ask the concierge for recommendations, click{' '}
-                  <strong>+ Add to Consideration</strong> on any model card, or{' '}
+                  <strong>+ Consider</strong> on any model card, or{' '}
                   <strong>highlight any model name</strong> in chat.
                 </div>
               ) : (
                 <div className="considered-list">
                   {consideredModels.map((m) => (
                     <div key={m.id} className="considered-item">
-                      <div style={{ minWidth: 0 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="considered-name">
                           {m.make} {m.model} {m.preferred_trim ? `(${m.preferred_trim})` : ''}
                         </div>
@@ -482,15 +504,25 @@ export default function ConciergeView({
                           {m.reliability_score > 0 ? ` · Rel ${m.reliability_score}` : ''}
                         </div>
                       </div>
-                      <button
-                        id={`btn-remove-considered-${m.id}`}
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        title="Remove from consideration"
-                        onClick={() => onRemoveConsideredModel(m.id)}
-                      >
-                        <X size={14} />
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          title="Trim levels, safety awards & reviews"
+                          onClick={() => onOpenModelGuide?.(m.make, m.model, m.preferred_trim || '')}
+                        >
+                          <BookOpen size={13} />
+                        </button>
+                        <button
+                          id={`btn-remove-considered-${m.id}`}
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          title="Remove from consideration"
+                          onClick={() => onRemoveConsideredModel(m.id)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

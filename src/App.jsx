@@ -21,6 +21,7 @@ import {
 import { clearAccessToken, resolveGoogleClientId } from './services/googleAuth';
 import {
   addChatMessageDoc,
+  clearAllVehiclesDocs,
   clearChatMessagesDocs,
   DEFAULT_PROFILE,
   deleteConsideredModelDoc,
@@ -33,25 +34,26 @@ import {
   subscribeUserWorkspace,
 } from './services/store';
 import { api } from './services/api';
-import { SAMPLE_LISTINGS } from '../lib/negotiation';
 import ConciergeView from './components/ConciergeView';
 import ShortlistView from './components/ShortlistView';
 import NegotiationArenaView from './components/NegotiationArenaView';
 import TcoLabView from './components/TcoLabView';
 import InspectionView from './components/InspectionView';
 import SettingsModal from './components/SettingsModal';
+import ModelGuideModal from './components/ModelGuideModal';
 import GoogleAuthorizeButton from './components/GoogleAuthorizeButton';
 
 const TABS = [
-  { id: 'concierge', label: '1. AI Concierge', icon: MessageSquare },
-  { id: 'shortlist', label: '2. Find & Shortlist', icon: Search },
+  { id: 'concierge', label: '1. Models', icon: MessageSquare },
+  { id: 'shortlist', label: '2. Find', icon: Search },
   { id: 'negotiation', label: '3. Negotiate', icon: Scale },
-  { id: 'tco', label: '4. TCO & Loan', icon: Calculator },
-  { id: 'inspection', label: '5. Inspect', icon: ClipboardCheck },
+  { id: 'tools', label: '4. Tools', icon: Calculator },
 ];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('concierge');
+  const [toolsSubTab, setToolsSubTab] = useState('tco');
+  const [guideTarget, setGuideTarget] = useState(null);
   const [autoFindSignal, setAutoFindSignal] = useState(0);
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
@@ -292,26 +294,6 @@ export default function App() {
     }
   }
 
-  async function handleLoadSamples() {
-    const u = await ensureSignedIn();
-    if (!u) return;
-    for (const sample of SAMPLE_LISTINGS) {
-      const analysis = await api.analyzeListing({
-        ...sample,
-        tax_rate: profile.tax_rate ?? 0.0825,
-      });
-      await saveVehicleDoc(u.uid, {
-        ...sample,
-        fair_value_low: analysis.fair_value_low,
-        fair_value_high: analysis.fair_value_high,
-        estimated_otd: analysis.otd_breakdown.estimated_otd,
-        deal_score: analysis.deal_score,
-        verdict: analysis.verdict,
-        red_flags: analysis.red_flags,
-      });
-    }
-  }
-
   async function handleRefreshVehicleNhtsa(vehicle) {
     const u = await ensureSignedIn();
     if (!u) return;
@@ -340,6 +322,12 @@ export default function App() {
     const u = await ensureSignedIn();
     if (!u) return;
     await deleteVehicleDoc(vehicleId);
+  }
+
+  async function handleClearShortlist() {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    await clearAllVehiclesDocs(u.uid);
   }
 
   async function handleRunAutonomous({ maxRounds, aggression }) {
@@ -629,6 +617,7 @@ export default function App() {
             onAddHighlightedModel={handleAddHighlightedModel}
             onRemoveConsideredModel={handleRemoveConsideredModel}
             onFindCarsForConsidered={handleFindCarsForConsidered}
+            onOpenModelGuide={(make, model, trim = '') => setGuideTarget({ make, model, trim })}
           />
         )}
 
@@ -644,9 +633,11 @@ export default function App() {
             onAddVehicle={handleAddVehicle}
             onBulkAddAndNegotiate={handleBulkAddAndNegotiate}
             onDeleteVehicle={handleDeleteVehicle}
+            onClearShortlist={handleClearShortlist}
             onRefreshNhtsa={handleRefreshVehicleNhtsa}
             onAddHighlightedModel={handleAddHighlightedModel}
             onRemoveConsideredModel={handleRemoveConsideredModel}
+            onOpenModelGuide={(make, model, trim = '') => setGuideTarget({ make, model, trim })}
             onOpenNegotiation={() => {
               setActiveTab('negotiation');
               window.scrollTo({ top: 0 });
@@ -672,14 +663,37 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'tco' && <TcoLabView vehicles={vehicles} profile={profile} />}
+        {activeTab === 'tools' && (
+          <div>
+            <div className="subview-switcher" style={{ marginBottom: 18 }}>
+              <button
+                id="subtab-tools-tco"
+                type="button"
+                className={`seg-btn ${toolsSubTab === 'tco' ? 'active' : ''}`}
+                onClick={() => setToolsSubTab('tco')}
+              >
+                <Calculator size={14} /> 5-Year TCO &amp; Loan
+              </button>
+              <button
+                id="subtab-tools-inspect"
+                type="button"
+                className={`seg-btn ${toolsSubTab === 'inspection' ? 'active' : ''}`}
+                onClick={() => setToolsSubTab('inspection')}
+              >
+                <ClipboardCheck size={14} /> Pre-Purchase Inspection
+              </button>
+            </div>
 
-        {activeTab === 'inspection' && (
-          <InspectionView
-            vehicles={vehicles}
-            inspections={inspections}
-            onSaveInspection={handleSaveInspection}
-          />
+            {toolsSubTab === 'tco' ? (
+              <TcoLabView vehicles={vehicles} profile={profile} />
+            ) : (
+              <InspectionView
+                vehicles={vehicles}
+                inspections={inspections}
+                onSaveInspection={handleSaveInspection}
+              />
+            )}
+          </div>
         )}
       </main>
 
@@ -689,6 +703,8 @@ export default function App() {
         onSave={setRuntimeConfig}
         onClose={() => setSettingsOpen(false)}
       />
+
+      <ModelGuideModal target={guideTarget} onClose={() => setGuideTarget(null)} />
     </div>
   );
 }

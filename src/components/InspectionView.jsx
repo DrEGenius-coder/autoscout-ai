@@ -83,8 +83,7 @@ export default function InspectionView({ vehicles, inspections, onSaveInspection
 
         <select
           id="inspection-vehicle-select"
-          className="select"
-          style={{ width: 290 }}
+          className="select responsive-select-lg"
           value={vehicleId}
           onChange={(e) => setVehicleId(e.target.value)}
         >

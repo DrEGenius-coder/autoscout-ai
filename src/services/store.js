@@ -227,6 +227,21 @@ export async function deleteVehicleDoc(id) {
   }
 }
 
+export async function clearAllVehiclesDocs(uid) {
+  try {
+    const [vehSnap, negSnap] = await Promise.all([
+      getDocs(query(collection(db, 'vehicles'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'negotiations'), where('ownerId', '==', uid))),
+    ]);
+    const batch = writeBatch(db);
+    vehSnap.docs.forEach((d) => batch.delete(d.ref));
+    negSnap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'vehicles');
+  }
+}
+
 export async function saveNegotiationDoc(uid, negotiation) {
   const id = negotiation.id || `neg_${crypto.randomUUID().slice(0, 10)}`;
   const path = `negotiations/${id}`;

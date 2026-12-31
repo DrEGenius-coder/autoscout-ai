@@ -105,7 +105,7 @@ export default function TcoLabView({ vehicles, profile }) {
         </div>
 
         {vehicles.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', maxWidth: '100%' }}>
             <label
               htmlFor="tco-vehicle-select"
               style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-secondary)' }}
@@ -114,8 +114,7 @@ export default function TcoLabView({ vehicles, profile }) {
             </label>
             <select
               id="tco-vehicle-select"
-              className="select"
-              style={{ width: 250 }}
+              className="select responsive-select-lg"
               value={selectedId}
               onChange={(e) => loadVehicle(e.target.value)}
             >
