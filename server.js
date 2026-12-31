@@ -21,6 +21,7 @@ import {
   runAutonomousMultiDealerArena,
 } from './lib/negotiation.js';
 import { parseListingText, scrapeListingUrl } from './lib/scraper.js';
+import { findListingsForModels, parseHighlightedModel } from './lib/finder.js';
 import { runAgentTurn } from './lib/agent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -138,6 +139,38 @@ app.post('/api/nhtsa/check', async (req, res) => {
 
 app.post('/api/recommend', (req, res) => {
   res.json(recommendVehicles(req.body || {}));
+});
+
+app.post('/api/parse-model', (req, res) => {
+  const { text = '', budget_max = 28000 } = req.body || {};
+  const parsed = parseHighlightedModel(text, Number(budget_max));
+  if (!parsed) return res.status(400).json({ error: 'Could not identify a car model from the highlighted text.' });
+  return res.json({ ok: true, model: parsed });
+});
+
+app.post('/api/find-listings', async (req, res) => {
+  const {
+    models = [],
+    budget_max = 28000,
+    max_mileage = 65000,
+    location = 'Austin, TX',
+    radius = 75,
+    tax_rate = 0.0825,
+    gemini_api_key = '',
+    gemini_model = 'gemini-2.5-flash',
+  } = req.body || {};
+  const effectiveKey = String(gemini_api_key || process.env.GEMINI_API_KEY || '').trim();
+  const data = await findListingsForModels({
+    models,
+    budgetMax: Number(budget_max),
+    maxMileage: Number(max_mileage),
+    location: String(location || 'Austin, TX'),
+    radius: Number(radius || 75),
+    taxRate: Number(tax_rate ?? 0.0825),
+    geminiApiKey: effectiveKey,
+    geminiModel: gemini_model,
+  });
+  return res.json(data);
 });
 
 app.post('/api/analyze', (req, res) => {

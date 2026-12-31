@@ -29,6 +29,10 @@ export const api = {
     request('/nhtsa/check', { method: 'POST', body: JSON.stringify(payload) }),
   recommend: (payload) =>
     request('/recommend', { method: 'POST', body: JSON.stringify(payload) }),
+  parseModel: (payload) =>
+    request('/parse-model', { method: 'POST', body: JSON.stringify(payload) }),
+  findListings: (payload) =>
+    request('/find-listings', { method: 'POST', body: JSON.stringify(payload) }),
   analyzeListing: (payload) =>
     request('/analyze', { method: 'POST', body: JSON.stringify(payload) }),
   compare: (payload) =>

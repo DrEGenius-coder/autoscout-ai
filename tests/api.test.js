@@ -89,3 +89,27 @@ test('autonomous multi-dealer negotiation saves money and cross-leverages quotes
     arena.negotiations.some((n) => n.messages.some((m) => m.action === 'leverage_competitor'))
   );
 });
+
+import { parseHighlightedModel, buildMarketplaceLinks } from '../lib/finder.js';
+
+test('parseHighlightedModel parses catalog and custom highlighted car models', () => {
+  const known = parseHighlightedModel('2022 Toyota RAV4 Hybrid', 28000);
+  assert.equal(known.make, 'Toyota');
+  assert.equal(known.model, 'RAV4');
+  assert.equal(known.preferred_trim, 'Hybrid');
+  assert.ok(known.reliability_score >= 90);
+
+  const custom = parseHighlightedModel('2021 Volvo XC60', 32000);
+  assert.equal(custom.make, 'Volvo');
+  assert.equal(custom.model, 'XC60');
+});
+
+test('buildMarketplaceLinks creates pre-filtered search URLs for major car marketplaces', () => {
+  const links = buildMarketplaceLinks(
+    { make: 'Mazda', model: 'CX-5', recommended_years: '2021-2024', target_price_max: 25000 },
+    { budgetMax: 25000, maxMileage: 50000, location: '78701', radius: 75 }
+  );
+  assert.equal(links.length, 6);
+  assert.ok(links.some((l) => l.site === 'AutoTempest' && l.url.includes('maxprice=25000')));
+  assert.ok(links.some((l) => l.site === 'Cars.com' && l.url.includes('zip=78701')));
+});

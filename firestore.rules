@@ -2,17 +2,19 @@ rules_version = '2';
 
 // Assumed Data Model:
 // - Collection profiles (ID: {profileId} == owner UID) -> ownerId: string (immutable, == profileId), budget_max: number, max_mileage: number, body_styles: list (<= 10), fuel_types: list (<= 10), priorities: list (<= 15), annual_miles: number, down_payment: number, tax_rate: number (0..0.3), location: string (<= 120), updatedAt: string (<= 64)
-// - Collection vehicles (ID: auto/veh_*) -> ownerId: string (immutable), vin: string (<= 32), year: number (1980..2030), make: string (<= 60), model: string (<= 80), trim: string (<= 80), asking_price: number (>= 0), mileage: number (>= 0), title_status: string (<= 32), accidents: number (>= 0), owners: number (>= 0), seller_type: string (<= 24), dealer_name: string (<= 120), dealer_email: string (<= 160), dealer_phone: string (<= 40), location: string (<= 120), days_on_lot: number (>= 0), doc_fee: number (>= 0), addons_fee: number (>= 0), listing_url: string (<= 500), listing_text: string (<= 4000), fair_value_low: number (>= 0), fair_value_high: number (>= 0), estimated_otd: number (>= 0), deal_score: number (0..100), verdict: string (<= 120), red_flags: list (<= 30), nhtsa_data: map (<= 20 keys), createdAt: string (immutable, <= 64), updatedAt: string (<= 64)
-// - Collection negotiations (ID: neg_*) -> ownerId: string (immutable), vehicle_id: string (immutable, <= 128), vehicle_label: string (<= 160), dealer_name: string (<= 120), dealer_email: string (<= 160), dealer_phone: string (<= 40), status: enum, mode: enum, initial_otd: number (>= 0), current_dealer_otd: number (>= 0), target_otd: number (>= 0), walk_away_otd: number (>= 0), dealer_reserve_otd: number (>= 0), rounds_completed: number (0..20), savings_achieved: number (>= 0), strategy_summary: string (<= 500), leverage_points: list (<= 20), messages: list (<= 60), outreach_log: list (<= 60), updatedAt: string (<= 64)
-// - Collection inspections (ID: insp_*) -> ownerId: string (immutable), vehicle_id: string (immutable, <= 128), vehicle_label: string (<= 160), checklist: list (<= 40), notes: string (<= 3000), estimated_repair_credit: number (>= 0), updatedAt: string (<= 64)
-// - Collection chatMessages (ID: msg_*) -> ownerId: string (immutable), role: enum ('user'|'assistant'), content: string (<= 12000), tool_calls: list (<= 20), createdAt: string (immutable, <= 64)
+// - Collection consideredModels (ID: mod_*) -> ownerId: string (immutable), make: string (<= 60), model: string (<= 80), preferred_trim: string (<= 80), recommended_years: string (<= 40), target_price_max: number, estimated_used_price: number, body_style: string (<= 40), reliability_score: number (0..100), mpg_combined: number (0..300), expert_note: string (<= 600), avoid_years: list (<= 10), createdAt: string (immutable, <= 64)
+// - Collection vehicles (ID: veh_*) -> ownerId: string (immutable), vin: string (<= 32), year: int (1980..2030), make: string (<= 60), model: string (<= 80), trim: string (<= 80), asking_price: number (>= 0), mileage: number (>= 0), title_status: string (<= 32), accidents: int (0..50), owners: int (0..50), seller_type: string (<= 24), dealer_name: string (<= 120), dealer_email: string (<= 160), dealer_phone: string (<= 40), location: string (<= 120), days_on_lot: int (0..5000), doc_fee: number (>= 0), addons_fee: number (>= 0), listing_url: string (<= 500), listing_text: string (<= 4000), fair_value_low: number (>= 0), fair_value_high: number (>= 0), estimated_otd: number (>= 0), deal_score: number (0..100), verdict: string (<= 120), red_flags: list (<= 30), nhtsa_data: map (<= 20 keys), createdAt: string (immutable, <= 64), updatedAt: string (<= 64)
+// - Collection negotiations (ID: neg_*) -> ownerId: string (immutable), vehicle_id: string (immutable, <= 128, must reference caller-owned vehicle on create), vehicle_label: string (<= 160), dealer_name: string (<= 120), dealer_email: string (<= 160), dealer_phone: string (<= 40), status: enum, mode: enum, initial_otd: number (>= 0), current_dealer_otd: number (>= 0), target_otd: number (>= 0), walk_away_otd: number (>= 0), dealer_reserve_otd: number (>= 0), rounds_completed: int (0..20), savings_achieved: number (>= 0), strategy_summary: string (<= 500), leverage_points: list (<= 20), messages: list (<= 60), outreach_log: list (<= 60), updatedAt: string (<= 64)
+// - Collection inspections (ID: insp_*) -> ownerId: string (immutable), vehicle_id: string (immutable, <= 128, must reference caller-owned vehicle on create), vehicle_label: string (<= 160), checklist: list (<= 40), notes: string (<= 3000), estimated_repair_credit: number (>= 0), updatedAt: string (<= 64)
+// - Collection chatMessages (ID: msg_*) -> ownerId: string (immutable), role: enum ('user'|'assistant'), content: string (<= 12000), tool_calls: list (<= 20), suggested_models: list (<= 12), createdAt: string (immutable, <= 64)
 //
 // Access Matrix:
-// - profiles/{profileId}: get/list/create/update/delete -> owner only (profileId == request.auth.uid && ownerId == request.auth.uid)
-// - vehicles/{vehicleId}: get/list/create/update/delete -> owner only (resource.data.ownerId == request.auth.uid)
-// - negotiations/{negotiationId}: get/list/create/update/delete -> owner only (resource.data.ownerId == request.auth.uid)
-// - inspections/{inspectionId}: get/list/create/update/delete -> owner only (resource.data.ownerId == request.auth.uid)
-// - chatMessages/{messageId}: get/list/create/delete -> owner only (resource.data.ownerId == request.auth.uid); update -> denied (append-only)
+// - profiles/{profileId}: get/list/create/update/delete -> owner only (profileId == request.auth.uid)
+// - consideredModels/{modelId}: get/list/create/update/delete -> owner only (ownerId == request.auth.uid)
+// - vehicles/{vehicleId}: get/list/create/update/delete -> owner only (ownerId == request.auth.uid)
+// - negotiations/{negotiationId}: get/list/create/update/delete -> owner only; create also verifies parent vehicle exists & belongs to caller
+// - inspections/{inspectionId}: get/list/create/update/delete -> owner only; create also verifies parent vehicle exists & belongs to caller
+// - chatMessages/{messageId}: get/list/create/delete -> owner only; update -> denied (append-only)
 // - All other paths: denied by default.
 
 service cloud.firestore {
@@ -53,12 +55,21 @@ service cloud.firestore {
       return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
     }
 
+    function isOptionalInt(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
     function isOptionalList(data, key, maxSize) {
       return !(key in data) || (data[key] is list && data[key].size() <= maxSize);
     }
 
     function isOptionalMap(data, key, maxKeys) {
       return !(key in data) || (data[key] is map && data[key].keys().size() <= maxKeys);
+    }
+
+    function ownsParentVehicle(vehicleId) {
+      return exists(/databases/$(database)/documents/vehicles/$(vehicleId))
+        && get(/databases/$(database)/documents/vehicles/$(vehicleId)).data.ownerId == request.auth.uid;
     }
 
     function isValidProfile(data, profileId) {
@@ -82,6 +93,28 @@ service cloud.firestore {
         && isOptionalString(data, 'updatedAt', 64);
     }
 
+    function isValidConsideredModel(data) {
+      return hasRequiredFields(['ownerId', 'make', 'model', 'createdAt'])
+        && hasOnlyAllowedFields([
+          'ownerId', 'make', 'model', 'preferred_trim', 'recommended_years',
+          'target_price_max', 'estimated_used_price', 'body_style',
+          'reliability_score', 'mpg_combined', 'expert_note', 'avoid_years', 'createdAt'
+        ])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.make, 60)
+        && isNonEmptyString(data.model, 80)
+        && isNonEmptyString(data.createdAt, 64)
+        && isOptionalString(data, 'preferred_trim', 80)
+        && isOptionalString(data, 'recommended_years', 40)
+        && isOptionalNumber(data, 'target_price_max', 0, 500000)
+        && isOptionalNumber(data, 'estimated_used_price', 0, 500000)
+        && isOptionalString(data, 'body_style', 40)
+        && isOptionalNumber(data, 'reliability_score', 0, 100)
+        && isOptionalNumber(data, 'mpg_combined', 0, 300)
+        && isOptionalString(data, 'expert_note', 600)
+        && isOptionalList(data, 'avoid_years', 10);
+    }
+
     function isValidVehicle(data) {
       return hasRequiredFields(['ownerId', 'year', 'make', 'model', 'asking_price', 'mileage', 'deal_score', 'createdAt', 'updatedAt'])
         && hasOnlyAllowedFields([
@@ -93,7 +126,7 @@ service cloud.firestore {
           'red_flags', 'nhtsa_data', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyString(data.ownerId, 128)
-        && data.year is number && data.year >= 1980 && data.year <= 2030
+        && data.year is int && data.year >= 1980 && data.year <= 2030
         && isNonEmptyString(data.make, 60)
         && isNonEmptyString(data.model, 80)
         && data.asking_price is number && data.asking_price >= 0 && data.asking_price <= 1000000
@@ -104,14 +137,14 @@ service cloud.firestore {
         && isOptionalString(data, 'vin', 32)
         && isOptionalString(data, 'trim', 80)
         && isOptionalString(data, 'title_status', 32)
-        && isOptionalNumber(data, 'accidents', 0, 50)
-        && isOptionalNumber(data, 'owners', 0, 50)
+        && isOptionalInt(data, 'accidents', 0, 50)
+        && isOptionalInt(data, 'owners', 0, 50)
         && isOptionalString(data, 'seller_type', 24)
         && isOptionalString(data, 'dealer_name', 120)
         && isOptionalString(data, 'dealer_email', 160)
         && isOptionalString(data, 'dealer_phone', 40)
         && isOptionalString(data, 'location', 120)
-        && isOptionalNumber(data, 'days_on_lot', 0, 5000)
+        && isOptionalInt(data, 'days_on_lot', 0, 5000)
         && isOptionalNumber(data, 'doc_fee', 0, 50000)
         && isOptionalNumber(data, 'addons_fee', 0, 50000)
         && isOptionalString(data, 'listing_url', 500)
@@ -150,7 +183,7 @@ service cloud.firestore {
         && isOptionalString(data, 'dealer_email', 160)
         && isOptionalString(data, 'dealer_phone', 40)
         && isOptionalNumber(data, 'dealer_reserve_otd', 0, 1500000)
-        && isOptionalNumber(data, 'rounds_completed', 0, 20)
+        && isOptionalInt(data, 'rounds_completed', 0, 20)
         && isOptionalNumber(data, 'savings_achieved', 0, 1500000)
         && isOptionalString(data, 'strategy_summary', 500)
         && isOptionalList(data, 'leverage_points', 20)
@@ -175,12 +208,13 @@ service cloud.firestore {
 
     function isValidChatMessage(data) {
       return hasRequiredFields(['ownerId', 'role', 'content', 'createdAt'])
-        && hasOnlyAllowedFields(['ownerId', 'role', 'content', 'tool_calls', 'createdAt'])
+        && hasOnlyAllowedFields(['ownerId', 'role', 'content', 'tool_calls', 'suggested_models', 'createdAt'])
         && isNonEmptyString(data.ownerId, 128)
         && data.role in ['user', 'assistant']
         && isNonEmptyString(data.content, 12000)
         && isNonEmptyString(data.createdAt, 64)
-        && isOptionalList(data, 'tool_calls', 20);
+        && isOptionalList(data, 'tool_calls', 20)
+        && isOptionalList(data, 'suggested_models', 12);
     }
 
     match /profiles/{profileId} {
@@ -191,6 +225,17 @@ service cloud.firestore {
         && isValidProfile(request.resource.data, profileId)
         && areImmutableFieldsUnchanged(['ownerId']);
       allow delete: if isOwner(profileId);
+    }
+
+    match /consideredModels/{modelId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidConsideredModel(request.resource.data);
+      allow update: if isDocOwner()
+        && isValidConsideredModel(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
     }
 
     match /vehicles/{vehicleId} {
@@ -208,7 +253,8 @@ service cloud.firestore {
       allow get, list: if isDocOwner();
       allow create: if isAuthenticated()
         && request.resource.data.ownerId == request.auth.uid
-        && isValidNegotiation(request.resource.data);
+        && isValidNegotiation(request.resource.data)
+        && ownsParentVehicle(request.resource.data.vehicle_id);
       allow update: if isDocOwner()
         && isValidNegotiation(request.resource.data)
         && areImmutableFieldsUnchanged(['ownerId', 'vehicle_id']);
@@ -219,7 +265,8 @@ service cloud.firestore {
       allow get, list: if isDocOwner();
       allow create: if isAuthenticated()
         && request.resource.data.ownerId == request.auth.uid
-        && isValidInspection(request.resource.data);
+        && isValidInspection(request.resource.data)
+        && ownsParentVehicle(request.resource.data.vehicle_id);
       allow update: if isDocOwner()
         && isValidInspection(request.resource.data)
         && areImmutableFieldsUnchanged(['ownerId', 'vehicle_id']);

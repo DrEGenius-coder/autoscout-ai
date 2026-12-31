@@ -102,22 +102,48 @@
     },
     "ChatMessage": {
       "title": "Concierge Chat Message",
-      "description": "User or AI Concierge message with tool-execution trace.",
+      "description": "User or AI Concierge message with tool-execution trace and suggested car models.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
         "role": { "type": "string", "description": "user or assistant", "maxLength": 20 },
         "content": { "type": "string", "description": "Message text content", "maxLength": 12000 },
         "tool_calls": { "type": "array", "description": "Executed tool call summaries" },
+        "suggested_models": { "type": "array", "description": "Structured car models suggested in the reply" },
         "createdAt": { "type": "string", "description": "ISO-8601 creation timestamp", "maxLength": 64 }
       },
       "required": ["ownerId", "role", "content", "createdAt"]
+    },
+    "ConsideredModel": {
+      "title": "Car Model in Consideration",
+      "description": "A car make/model highlighted or added by the buyer from AI Concierge to search for live listings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the owner", "maxLength": 128 },
+        "make": { "type": "string", "description": "Vehicle manufacturer", "maxLength": 60 },
+        "model": { "type": "string", "description": "Vehicle model name", "maxLength": 80 },
+        "preferred_trim": { "type": "string", "description": "Optional preferred trim or powertrain", "maxLength": 80 },
+        "recommended_years": { "type": "string", "description": "Target model year range", "maxLength": 40 },
+        "target_price_max": { "type": "number", "description": "Maximum target price in USD" },
+        "estimated_used_price": { "type": "number", "description": "Estimated fair market used price in USD" },
+        "body_style": { "type": "string", "description": "Vehicle body style", "maxLength": 40 },
+        "reliability_score": { "type": "number", "description": "Catalog reliability rating 0-100" },
+        "mpg_combined": { "type": "number", "description": "Estimated combined MPG/MPGe" },
+        "expert_note": { "type": "string", "description": "Model-specific reliability or buying note", "maxLength": 600 },
+        "avoid_years": { "type": "array", "description": "Model years to avoid" },
+        "createdAt": { "type": "string", "description": "ISO-8601 creation timestamp", "maxLength": 64 }
+      },
+      "required": ["ownerId", "make", "model", "createdAt"]
     }
   },
   "firestore": {
     "/profiles/{profileId}": {
       "schema": "BuyerProfile",
       "description": "Per-user buyer preference profile keyed by user UID."
+    },
+    "/consideredModels/{modelId}": {
+      "schema": "ConsideredModel",
+      "description": "Per-user list of car models in consideration selected from AI Concierge."
     },
     "/vehicles/{vehicleId}": {
       "schema": "VehicleListing",

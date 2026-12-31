@@ -3,7 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   Car,
   MessageSquare,
-  ListChecks,
+  Search,
   Scale,
   Calculator,
   ClipboardCheck,
@@ -23,7 +23,9 @@ import {
   addChatMessageDoc,
   clearChatMessagesDocs,
   DEFAULT_PROFILE,
+  deleteConsideredModelDoc,
   deleteVehicleDoc,
+  saveConsideredModelDoc,
   saveInspectionDoc,
   saveNegotiationDoc,
   saveProfileDoc,
@@ -41,21 +43,23 @@ import SettingsModal from './components/SettingsModal';
 import GoogleAuthorizeButton from './components/GoogleAuthorizeButton';
 
 const TABS = [
-  { id: 'concierge', label: 'AI Concierge', icon: MessageSquare },
-  { id: 'shortlist', label: 'Shortlist & URL', icon: ListChecks },
-  { id: 'negotiation', label: 'Negotiation Arena', icon: Scale },
-  { id: 'tco', label: 'TCO & Financing', icon: Calculator },
-  { id: 'inspection', label: 'Inspection', icon: ClipboardCheck },
+  { id: 'concierge', label: '1. AI Concierge', icon: MessageSquare },
+  { id: 'shortlist', label: '2. Find & Shortlist', icon: Search },
+  { id: 'negotiation', label: '3. Negotiate', icon: Scale },
+  { id: 'tco', label: '4. TCO & Loan', icon: Calculator },
+  { id: 'inspection', label: '5. Inspect', icon: ClipboardCheck },
 ];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('concierge');
+  const [autoFindSignal, setAutoFindSignal] = useState(0);
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState('');
   const [showOpenInBrowser, setShowOpenInBrowser] = useState(isEmbeddedIframe());
 
   const [profile, setProfile] = useState(DEFAULT_PROFILE);
+  const [consideredModels, setConsideredModels] = useState([]);
   const [vehicles, setVehicles] = useState([]);
   const [negotiations, setNegotiations] = useState([]);
   const [inspections, setInspections] = useState({});
@@ -72,7 +76,6 @@ export default function App() {
     twilioFrom: '',
   });
 
-  // Subscribe to Firestore ONLY while authenticated (never fires unauthenticated reads)
   useEffect(() => {
     let unsubWorkspace = null;
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
@@ -84,6 +87,7 @@ export default function App() {
       if (!currentUser) {
         clearAccessToken();
         setProfile(DEFAULT_PROFILE);
+        setConsideredModels([]);
         setVehicles([]);
         setNegotiations([]);
         setInspections({});
@@ -94,6 +98,7 @@ export default function App() {
 
       unsubWorkspace = subscribeUserWorkspace(currentUser.uid, {
         onProfile: setProfile,
+        onConsideredModels: setConsideredModels,
         onVehicles: setVehicles,
         onNegotiations: setNegotiations,
         onInspections: setInspections,
@@ -107,7 +112,6 @@ export default function App() {
     };
   }, []);
 
-  // Recompute comparison matrix whenever shortlist or buyer profile updates
   useEffect(() => {
     if (!vehicles.length) {
       setComparison(null);
@@ -152,6 +156,41 @@ export default function App() {
     const u = await ensureSignedIn();
     if (!u) return null;
     return await saveProfileDoc(u.uid, { ...profile, ...updates });
+  }
+
+  async function handleAddConsideredModel(modelObj) {
+    const u = await ensureSignedIn();
+    if (!u) return null;
+    const dup = consideredModels.find(
+      (m) =>
+        m.make.toLowerCase() === String(modelObj.make || '').toLowerCase() &&
+        m.model.toLowerCase() === String(modelObj.model || '').toLowerCase()
+    );
+    if (dup) return dup;
+    return await saveConsideredModelDoc(u.uid, modelObj);
+  }
+
+  async function handleAddHighlightedModel(rawText) {
+    const u = await ensureSignedIn();
+    if (!u) return null;
+    const res = await api.parseModel({
+      text: rawText,
+      budget_max: profile.budget_max || 28000,
+    });
+    if (!res?.ok || !res.model) throw new Error('Could not recognize a car model from selection.');
+    return await handleAddConsideredModel(res.model);
+  }
+
+  async function handleRemoveConsideredModel(modelId) {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    await deleteConsideredModelDoc(modelId);
+  }
+
+  function handleFindCarsForConsidered() {
+    setActiveTab('shortlist');
+    setAutoFindSignal((n) => n + 1);
+    window.scrollTo({ top: 0 });
   }
 
   async function handleAddVehicle(rawListing) {
@@ -377,7 +416,7 @@ export default function App() {
   async function handleSendChat(text) {
     const u = await ensureSignedIn();
     if (!u) return;
-    await addChatMessageDoc(u.uid, { role: 'user', content: text, tool_calls: [] });
+    await addChatMessageDoc(u.uid, { role: 'user', content: text, tool_calls: [], suggested_models: [] });
     const res = await api.sendChat({
       message: text,
       history: chatMessages.slice(-10),
@@ -400,6 +439,7 @@ export default function App() {
       role: 'assistant',
       content: res.content,
       tool_calls: res.tool_calls || [],
+      suggested_models: res.suggested_models || [],
     });
   }
 
@@ -428,7 +468,9 @@ export default function App() {
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const badge =
-                tab.id === 'shortlist'
+                tab.id === 'concierge' && consideredModels.length > 0
+                  ? consideredModels.length
+                  : tab.id === 'shortlist' && vehicles.length > 0
                   ? vehicles.length
                   : tab.id === 'negotiation' && negotiations.length > 0
                   ? negotiations.length
@@ -491,7 +533,7 @@ export default function App() {
             <span>
               {authError
                 ? `Sign-in notice: ${authError}`
-                : 'Sign in with Google to save your shortlist, inspection credits, and dealer negotiation threads across devices.'}
+                : 'Sign in with Google to save your models in consideration, shortlisted cars, and dealer negotiations.'}
             </span>
             <a
               href={standaloneUrl}
@@ -509,29 +551,39 @@ export default function App() {
             user={user}
             profile={profile}
             vehicles={vehicles}
+            consideredModels={consideredModels}
             messages={chatMessages}
             runtimeConfig={runtimeConfig}
             onSaveProfile={handleSaveProfile}
             onSendChat={handleSendChat}
             onClearChat={handleClearChat}
-            onNavigate={(tab) => {
-              setActiveTab(tab);
-              window.scrollTo({ top: 0 });
-            }}
+            onAddConsideredModel={handleAddConsideredModel}
+            onAddHighlightedModel={handleAddHighlightedModel}
+            onRemoveConsideredModel={handleRemoveConsideredModel}
+            onFindCarsForConsidered={handleFindCarsForConsidered}
           />
         )}
 
         {activeTab === 'shortlist' && (
           <ShortlistView
             vehicles={vehicles}
+            consideredModels={consideredModels}
             comparison={comparison}
             profile={profile}
+            runtimeConfig={runtimeConfig}
+            autoFindSignal={autoFindSignal}
             onAddVehicle={handleAddVehicle}
             onDeleteVehicle={handleDeleteVehicle}
             onRefreshNhtsa={handleRefreshVehicleNhtsa}
             onLoadSamples={handleLoadSamples}
+            onAddHighlightedModel={handleAddHighlightedModel}
+            onRemoveConsideredModel={handleRemoveConsideredModel}
             onOpenNegotiation={() => {
               setActiveTab('negotiation');
+              window.scrollTo({ top: 0 });
+            }}
+            onOpenConcierge={() => {
+              setActiveTab('concierge');
               window.scrollTo({ top: 0 });
             }}
           />
