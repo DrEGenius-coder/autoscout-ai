@@ -665,17 +665,53 @@ export default function ShortlistView({
                   </div>
                 </div>
 
-                <select
-                  id="finder-sort"
-                  className="select responsive-select"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                >
-                  <option value="score">Sort: Best Deal Score</option>
-                  <option value="distance">Sort: Closest Distance</option>
-                  <option value="price">Sort: Lowest Price</option>
-                  <option value="mileage">Sort: Lowest Mileage</option>
-                </select>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {displayedListings.length > 0 && (
+                    <button
+                      id="btn-auto-pick-top5"
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={kickingOff}
+                      onClick={async () => {
+                        const negotiable = displayedListings.filter(
+                          (l) => !/carvana|carmax/i.test(l.dealer_name || l.source || '')
+                        );
+                        const pool = negotiable.length > 0 ? negotiable : displayedListings;
+                        const top5 = [...pool]
+                          .sort((a, b) => (b.deal_score || 0) - (a.deal_score || 0))
+                          .slice(0, 5);
+                        if (!top5.length) return;
+                        setKickingOff(true);
+                        setError('');
+                        try {
+                          await onBulkAddAndNegotiate(top5, true);
+                          setSelectedIds([]);
+                        } catch (err) {
+                          setError(err.message);
+                        } finally {
+                          setKickingOff(false);
+                        }
+                      }}
+                    >
+                      <Zap size={14} />
+                      {kickingOff
+                        ? 'Finding Emails & Drafting…'
+                        : `Auto-Pick Top ${Math.min(5, displayedListings.length)} & Negotiate`}
+                    </button>
+                  )}
+
+                  <select
+                    id="finder-sort"
+                    className="select responsive-select"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                  >
+                    <option value="score">Sort: Best Deal Score</option>
+                    <option value="distance">Sort: Closest Distance</option>
+                    <option value="price">Sort: Lowest Price</option>
+                    <option value="mileage">Sort: Lowest Mileage</option>
+                  </select>
+                </div>
               </div>
 
               {displayedListings.length === 0 ? (

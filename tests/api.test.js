@@ -252,4 +252,56 @@ test('getDealerTimingIntelligence scores Year-End/Q4 sprint higher than mid-mont
   assert.ok(evalRes.tactics_detected.some((t) => /recon/i.test(t)));
 });
 
+import {
+  cleanEmailCandidate,
+  extractRankedEmailsFromHtml,
+  generateDealerDomainCandidates,
+} from '../lib/dealerHarvester.js';
+import { buildBeatTheLeaderMessage } from '../lib/negotiation.js';
+
+test('dealerHarvester generates dealer domain candidates, decodes escaped emails, and ranks sales emails first', () => {
+  const cands = generateDealerDomainCandidates('Mall of Georgia Ford', 'Buford, GA');
+  assert.ok(cands.includes('mallofgeorgiaford.com'));
+
+  const vwCands = generateDealerDomainCandidates('Nalley Volkswagen of Alpharetta', 'Alpharetta, GA');
+  assert.ok(vwCands.includes('nalleyvw.com'));
+
+  assert.equal(cleanEmailCandidate('%5c%22mhill@asburyauto.com'), 'mhill@asburyauto.com');
+  assert.equal(cleanEmailCandidate('privacy@asburyauto.com'), '');
+  assert.equal(cleanEmailCandidate('you@email.com'), '');
+
+  const html = `
+    <div>Service Advisor: bob@mallofgeorgiaford.com</div>
+    <div>Privacy Policy: privacy@mallofgeorgiaford.com</div>
+    <div>Internet Sales Desk: sales@mallofgeorgiaford.com</div>
+    <div>Parts Manager: parts@mallofgeorgiaford.com</div>
+  `;
+  const ranked = extractRankedEmailsFromHtml(html, 'mallofgeorgiaford.com');
+  assert.equal(ranked[0]?.email, 'sales@mallofgeorgiaford.com');
+  assert.equal(ranked.some((r) => r.email === 'privacy@mallofgeorgiaford.com'), false);
+  assert.equal(ranked.some((r) => r.email === 'parts@mallofgeorgiaford.com'), false);
+});
+
+test('Bumble 24h Reverse-Bid mode drafts email-only 24-hour invites and Beat-the-Leader final round', () => {
+  const plan = buildNegotiationPlan({
+    vehicle: { id: 'v2', year: 2022, make: 'Volkswagen', model: 'Golf GTI', asking_price: 27900, mileage: 28000, dealer_name: 'Mall of Georgia Ford' },
+    competingVehicles: [{ id: 'v3', year: 2021, make: 'Volkswagen', model: 'Golf GTI', asking_price: 25900, dealer_name: 'Town Center Nissan' }],
+    style: 'bumble_reverse_bid',
+    bidWindowHours: 24,
+  });
+  assert.equal(plan.style, 'bumble_reverse_bid');
+  assert.ok(/24-Hour Reverse Bid/i.test(plan.opening_message));
+  assert.ok(/Email only/i.test(plan.opening_message));
+
+  const beat = buildBeatTheLeaderMessage({
+    dealerName: 'Town Center Nissan',
+    vehicleLabel: '2020 Volkswagen Golf GTI SE',
+    leaderOtd: 24900,
+  });
+  assert.equal(beat.beat_target_otd, 24600);
+  assert.ok(beat.message.includes('$24,900 OTD'));
+  assert.ok(beat.message.includes('$24,600 OTD'));
+});
+
+
 

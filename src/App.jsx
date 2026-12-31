@@ -39,6 +39,7 @@ import {
   subscribeUserWorkspace,
 } from './services/store';
 import { api } from './services/api';
+import { buildBeatTheLeaderMessage } from '../lib/negotiation';
 import ConciergeView from './components/ConciergeView';
 import ShortlistView from './components/ShortlistView';
 import NegotiationArenaView from './components/NegotiationArenaView';
@@ -240,6 +241,27 @@ export default function App() {
   async function handleBulkAddAndNegotiate(selectedListings, launchArena = true) {
     const u = await ensureSignedIn();
     if (!u) return;
+
+    // Auto-harvest dealer emails & sales phones in parallel ($0 cost) before creating offers
+    const harvestMap = new Map();
+    try {
+      const toHarvest = selectedListings
+        .filter((item) => !item.dealer_email && item.dealer_name)
+        .map((item) => ({
+          dealer_name: item.dealer_name,
+          location: item.location || profile.location || '',
+          existing_url: item.url || '',
+        }));
+      if (toHarvest.length > 0) {
+        const res = await api.harvestDealers({ dealers: toHarvest });
+        for (const r of res?.results || []) {
+          if (r?.dealer_name) harvestMap.set(r.dealer_name.toLowerCase(), r);
+        }
+      }
+    } catch {
+      // keep going even if harvest partially fails
+    }
+
     const newlySaved = [];
     for (const item of selectedListings) {
       let enriched = null;
@@ -254,6 +276,8 @@ export default function App() {
           // keep already-parsed live fields
         }
       }
+      const dealerName = enriched?.dealer_name || item.dealer_name || item.source || 'Local Seller';
+      const harvested = harvestMap.get(dealerName.toLowerCase());
       const saved = await handleAddVehicle({
         vin: enriched?.vin || item.vin || '',
         year: enriched?.year || item.year || 2022,
@@ -266,14 +290,14 @@ export default function App() {
         accidents: enriched?.accidents ?? item.accidents ?? 0,
         owners: item.owners ?? 1,
         seller_type: item.seller_type || 'dealer',
-        dealer_name: enriched?.dealer_name || item.dealer_name || item.source || 'Local Seller',
-        dealer_email: enriched?.dealer_email || item.dealer_email || '',
-        dealer_phone: enriched?.dealer_phone || item.dealer_phone || '',
+        dealer_name: dealerName,
+        dealer_email: enriched?.dealer_email || item.dealer_email || harvested?.email || '',
+        dealer_phone: enriched?.dealer_phone || item.dealer_phone || harvested?.phone || '',
         location: enriched?.location || item.location || profile.location || '',
         days_on_lot: item.days_on_lot ?? 21,
         doc_fee: enriched?.doc_fee ?? (item.source === 'Carvana' ? 0 : 499),
         addons_fee: enriched?.addons_fee ?? 0,
-        listing_url: item.url || '',
+        listing_url: item.url || harvested?.contact_url || '',
         listing_text: enriched?.listing_text || item.snippet || item.title || '',
       });
       if (saved) newlySaved.push(saved);
@@ -281,7 +305,7 @@ export default function App() {
 
     if (launchArena && newlySaved.length > 0) {
       const combinedPool = [...newlySaved, ...vehicles.filter((v) => !newlySaved.some((n) => n.id === v.id))];
-      await handlePrepareRealOpeningOffers('balanced', newlySaved, combinedPool);
+      await handlePrepareRealOpeningOffers('balanced', newlySaved, combinedPool, 'bumble_reverse_bid', 24);
       setActiveTab('negotiation');
       window.scrollTo({ top: 0 });
     }
@@ -323,7 +347,13 @@ export default function App() {
     await clearAllVehiclesDocs(u.uid);
   }
 
-  async function handlePrepareRealOpeningOffers(aggression = 'balanced', targetList = null, allVehiclesPool = null) {
+  async function handlePrepareRealOpeningOffers(
+    aggression = 'balanced',
+    targetList = null,
+    allVehiclesPool = null,
+    style = 'bumble_reverse_bid',
+    bidWindowHours = 24
+  ) {
     const u = await ensureSignedIn();
     if (!u) return;
     const pool = allVehiclesPool || vehicles;
@@ -337,6 +367,8 @@ export default function App() {
         tax_rate: profile.tax_rate ?? 0.075,
         repair_credit: repairCredit,
         aggression,
+        style,
+        bid_window_hours: bidWindowHours,
       });
       const existing = negotiations.find((n) => n.vehicle_id === vehicle.id);
       await saveNegotiationDoc(u.uid, {
@@ -362,8 +394,9 @@ export default function App() {
           {
             round: 1,
             sender: 'agent',
-            action: 'opening_offer_draft',
+            action: style === 'bumble_reverse_bid' ? 'reverse_bid_invite' : 'opening_offer_draft',
             offer_otd: plan.opening_otd,
+            bid_window_hours: plan.bid_window_hours || bidWindowHours,
             rationale: plan.strategy_summary,
             content: plan.opening_message,
             timestamp: new Date().toISOString(),
@@ -371,6 +404,44 @@ export default function App() {
         ],
       });
     }
+  }
+
+  async function handleAutoHarvestEmails(targetThreads) {
+    const u = await ensureSignedIn();
+    if (!u || !Array.isArray(targetThreads) || targetThreads.length === 0) return {};
+    const dealerRequests = targetThreads.map((t) => {
+      const veh = vehicles.find((v) => v.id === t.vehicle_id);
+      return {
+        dealer_name: t.dealer_name,
+        location: veh?.location || profile.location || '',
+        existing_url: veh?.listing_url || '',
+      };
+    });
+    const res = await api.harvestDealers({ dealers: dealerRequests });
+    const byName = new Map();
+    for (const r of res?.results || []) {
+      if (r?.dealer_name) byName.set(r.dealer_name.toLowerCase(), r);
+    }
+
+    const metaByThreadId = {};
+    for (const thread of targetThreads) {
+      const match = byName.get(String(thread.dealer_name || '').toLowerCase());
+      if (!match) continue;
+      metaByThreadId[thread.id] = match;
+      const nextEmail = thread.dealer_email || match.email || '';
+      const nextPhone = thread.dealer_phone || match.phone || '';
+      if (
+        (nextEmail && nextEmail !== (thread.dealer_email || '')) ||
+        (nextPhone && nextPhone !== (thread.dealer_phone || ''))
+      ) {
+        await saveNegotiationDoc(u.uid, {
+          ...thread,
+          dealer_email: nextEmail,
+          dealer_phone: nextPhone,
+        });
+      }
+    }
+    return metaByThreadId;
   }
 
   async function handleRunAutonomous({ maxRounds, aggression }) {
@@ -400,8 +471,8 @@ export default function App() {
     return res;
   }
 
-  async function handleInitCopilotPlan(vehicle, aggression) {
-    await handlePrepareRealOpeningOffers(aggression, [vehicle], vehicles);
+  async function handleInitCopilotPlan(vehicle, aggression, style = 'bumble_reverse_bid') {
+    await handlePrepareRealOpeningOffers(aggression, [vehicle], vehicles, style, 24);
   }
 
   async function handleSubmitDealerReply(thread, dealerMessage, meta = {}) {
@@ -495,6 +566,39 @@ export default function App() {
       ...thread,
       ...updates,
     });
+  }
+
+  async function handleStageBeatTheLeader(leaderThread, challengerThreads) {
+    const u = await ensureSignedIn();
+    if (!u || !leaderThread || !challengerThreads?.length) return 0;
+    let staged = 0;
+    for (const thread of challengerThreads) {
+      const { beat_target_otd, message } = buildBeatTheLeaderMessage({
+        dealerName: thread.dealer_name,
+        vehicleLabel: thread.vehicle_label,
+        leaderOtd: leaderThread.current_dealer_otd,
+      });
+      const nextRound = Math.max(1, Number(thread.rounds_completed || 0)) + 1;
+      const nextMessages = [
+        ...(thread.messages || []),
+        {
+          round: nextRound,
+          sender: 'agent',
+          action: 'beat_the_leader_counter',
+          offer_otd: beat_target_otd,
+          rationale: `Final-round Reverse-Bid challenge using ${leaderThread.dealer_name}'s $${Number(leaderThread.current_dealer_otd).toLocaleString()} OTD quote as leverage.`,
+          content: message,
+          timestamp: new Date().toISOString(),
+        },
+      ];
+      await saveNegotiationDoc(u.uid, {
+        ...thread,
+        status: 'countered',
+        messages: nextMessages.slice(-60),
+      });
+      staged += 1;
+    }
+    return staged;
   }
 
   async function handleSaveInspection(inspectionPayload) {
@@ -697,6 +801,8 @@ export default function App() {
             onSubmitDealerReply={handleSubmitDealerReply}
             onRecordOutreach={handleRecordOutreach}
             onUpdateContact={handleUpdateNegotiationContact}
+            onAutoHarvestEmails={handleAutoHarvestEmails}
+            onStageBeatTheLeader={handleStageBeatTheLeader}
             onOpenSettings={() => setSettingsOpen(true)}
           />
         )}

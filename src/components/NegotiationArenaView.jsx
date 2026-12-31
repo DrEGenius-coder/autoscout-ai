@@ -13,12 +13,16 @@ import {
   Smartphone,
   RefreshCw,
   Link2,
-  Inbox,
   CalendarClock,
   Shield,
   ChevronDown,
   ChevronUp,
   ListChecks,
+  Sparkles,
+  Clock,
+  ExternalLink,
+  SlidersHorizontal,
+  Flame,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
 import { DEALER_GAMES_PLAYBOOK, getDealerTimingIntelligence } from '../../lib/negotiation';
@@ -41,13 +45,35 @@ function statusBadge(thread) {
 }
 
 function statusLabel(thread) {
-  if (thread.mode === 'autonomous_sim') return 'Practice Sim (Not Sent)';
-  if (thread.status === 'drafting') return 'Opening Offer Ready';
-  if (thread.status === 'active') return 'Sent · Awaiting Reply';
-  if (thread.status === 'countered') return 'Counter-Offer Ready';
-  if (thread.status === 'accepted') return 'Deal Accepted';
-  if (thread.status === 'walked_away') return 'Walked Away';
+  if (thread.mode === 'autonomous_sim') return 'Practice Sim';
+  if (thread.status === 'drafting') return 'Draft Ready';
+  if (thread.status === 'active') return 'Awaiting Reply';
+  if (thread.status === 'countered') return 'Counter Ready';
+  if (thread.status === 'accepted') return 'Deal Won';
+  if (thread.status === 'walked_away') return 'Passed';
   return String(thread.status || 'active').replace('_', ' ');
+}
+
+/** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail entry. */
+function getBidCountdown(thread) {
+  if (thread.mode === 'autonomous_sim' || thread.status !== 'active') return null;
+  const sentEntries = (thread.outreach_log || []).filter(
+    (e) => e.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread') && e.timestamp
+  );
+  if (!sentEntries.length) return null;
+  const lastSentMs = Date.parse(sentEntries[sentEntries.length - 1].timestamp);
+  if (!Number.isFinite(lastSentMs)) return null;
+
+  const firstAgentMsg = (thread.messages || []).find((m) => m.sender === 'agent');
+  const hours = Number(firstAgentMsg?.bid_window_hours || 24);
+  const deadlineMs = lastSentMs + hours * 3600 * 1000;
+  const diffMs = deadlineMs - Date.now();
+  if (diffMs <= 0) {
+    return { expired: true, label: `${hours}h window expired` };
+  }
+  const hrsLeft = Math.floor(diffMs / 3600000);
+  const minsLeft = Math.floor((diffMs % 3600000) / 60000);
+  return { expired: false, label: `${hrsLeft}h ${minsLeft}m left` };
 }
 
 export default function NegotiationArenaView({
@@ -61,8 +87,11 @@ export default function NegotiationArenaView({
   onSubmitDealerReply,
   onRecordOutreach,
   onUpdateContact,
+  onAutoHarvestEmails,
+  onStageBeatTheLeader,
   onOpenSettings,
 }) {
+  const [negotiationStyle, setNegotiationStyle] = useState('bumble_reverse_bid');
   const [aggression, setAggression] = useState('balanced');
   const [preparingReal, setPreparingReal] = useState(false);
   const [running, setRunning] = useState(false);
@@ -77,19 +106,100 @@ export default function NegotiationArenaView({
   const [syncingThreadId, setSyncingThreadId] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState('');
   const [freshCounterIds, setFreshCounterIds] = useState({});
+  const [harvestingEmails, setHarvestingEmails] = useState(false);
+  const [harvestMeta, setHarvestMeta] = useState({});
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [playbookOpen, setPlaybookOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [expandedCardIds, setExpandedCardIds] = useState({});
+  const [showAllCards, setShowAllCards] = useState(false);
+  const [stagingBeatLeader, setStagingBeatLeader] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [executingOutreach, setExecutingOutreach] = useState(false);
   const [batchProgress, setBatchProgress] = useState('');
   const [outreachBanner, setOutreachBanner] = useState(null);
+
   const autoSyncedRef = useRef(false);
+  const harvestedIdsRef = useRef(new Set());
   const timing = useMemo(() => getDealerTimingIntelligence(), []);
 
   useEffect(() => {
     setGmailAuthed(hasValidAccessToken());
     return subscribeGmailAuth(setGmailAuthed);
   }, []);
+
+  const activeThreads = negotiations || [];
+
+  function getLatestAgentMessage(thread) {
+    const agentMsgs = (thread.messages || []).filter((m) => m.sender === 'agent');
+    return agentMsgs[agentMsgs.length - 1] || null;
+  }
+
+  function getThreadEmail(thread) {
+    return (dealerEmails[thread.id] ?? thread.dealer_email ?? '').trim();
+  }
+
+  function isReadyToSend(thread) {
+    if (thread.mode === 'autonomous_sim') return false;
+    if (!getLatestAgentMessage(thread)) return false;
+    return (
+      thread.status === 'drafting' ||
+      thread.status === 'countered' ||
+      Boolean(freshCounterIds[thread.id])
+    );
+  }
+
+  // Automatically harvest missing dealer emails in the background ($0 cost) as soon as threads appear!
+  const runAutoHarvest = useCallback(
+    async (targetThreads, { silent = false } = {}) => {
+      if (!onAutoHarvestEmails || !targetThreads.length) return;
+      setHarvestingEmails(true);
+      try {
+        const meta = await onAutoHarvestEmails(targetThreads);
+        if (meta && Object.keys(meta).length > 0) {
+          setHarvestMeta((prev) => ({ ...prev, ...meta }));
+          const foundCount = Object.values(meta).filter((m) => m?.found && m?.email).length;
+          const formCount = Object.values(meta).filter((m) => !m?.found && !m?.no_haggle && m?.contact_url).length;
+          if (!silent || foundCount > 0) {
+            setOutreachBanner({
+              type: foundCount > 0 ? 'success' : 'info',
+              text:
+                foundCount > 0
+                  ? `Auto-harvested ${foundCount} dealer email${foundCount === 1 ? '' : 's'} directly from dealership websites${
+                      formCount > 0
+                        ? ` (${formCount} dealer${formCount === 1 ? ' uses' : 's use'} a web contact form — quick-copy link added)`
+                        : ''
+                    }. Ready for 1-tap send!`
+                  : `Checked ${targetThreads.length} dealer site${targetThreads.length === 1 ? '' : 's'} — ${
+                      formCount > 0
+                        ? `${formCount} use web contact forms (use "Copy & Open Form" below).`
+                        : 'enter email manually or tap a dealer row.'
+                    }`,
+            });
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          setOutreachBanner({ type: 'error', text: err.message });
+        }
+      } finally {
+        setHarvestingEmails(false);
+      }
+    },
+    [onAutoHarvestEmails]
+  );
+
+  useEffect(() => {
+    const missing = activeThreads.filter(
+      (t) =>
+        t.mode !== 'autonomous_sim' &&
+        !String(t.dealer_email || '').trim() &&
+        !harvestedIdsRef.current.has(t.id)
+    );
+    if (missing.length === 0) return;
+    missing.forEach((t) => harvestedIdsRef.current.add(t.id));
+    runAutoHarvest(missing, { silent: true });
+  }, [activeThreads, runAutoHarvest]);
 
   const syncSingleThread = useCallback(
     async (thread, { interactive = true } = {}) => {
@@ -156,7 +266,7 @@ export default function NegotiationArenaView({
           setFreshCounterIds((prev) => ({ ...prev, ...newlyUpdated }));
           setOutreachBanner({
             type: 'success',
-            text: `Synced ${totalNew} new dealer repl${totalNew === 1 ? 'y' : 'ies'} from Gmail and drafted updated counter-offer${totalNew === 1 ? '' : 's'} — review and tap Send Reply in Thread.`,
+            text: `Synced ${totalNew} new dealer bid${totalNew === 1 ? '' : 's'} from Gmail and drafted updated counter-offer${totalNew === 1 ? '' : 's'}.`,
           });
         } else if (!silentIfNone) {
           setOutreachBanner({
@@ -164,7 +274,7 @@ export default function NegotiationArenaView({
             text:
               checkedCount > 0
                 ? `Checked ${checkedCount} Gmail thread${checkedCount === 1 ? '' : 's'} at ${timeLabel} — no new dealer replies yet.`
-                : 'Send an offer via Gmail (or enter a dealer email on a card) first so AutoScout AI knows which Gmail threads to watch.',
+                : 'Send your first offers via Gmail so AutoScout AI can automatically track incoming dealer bids.',
           });
         }
       } catch (err) {
@@ -178,13 +288,18 @@ export default function NegotiationArenaView({
     [negotiations, dealerEmails, syncSingleThread]
   );
 
-  // Silently sync dealer replies on mount if Gmail is already connected!
+  // Silently sync dealer replies on mount + auto-poll every 2 minutes while tab is open
   useEffect(() => {
-    if (gmailAuthed && (negotiations || []).length > 0 && !autoSyncedRef.current) {
+    if (!gmailAuthed || activeThreads.length === 0) return undefined;
+    if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       handleSyncAllReplies({ interactive: false, silentIfNone: true });
     }
-  }, [gmailAuthed, negotiations, handleSyncAllReplies]);
+    const timer = setInterval(() => {
+      handleSyncAllReplies({ interactive: false, silentIfNone: true });
+    }, 120000);
+    return () => clearInterval(timer);
+  }, [gmailAuthed, activeThreads.length, handleSyncAllReplies]);
 
   async function handleSyncCard(thread) {
     setSyncingThreadId(thread.id);
@@ -202,7 +317,7 @@ export default function NegotiationArenaView({
       } else if (!res.checked) {
         setOutreachBanner({
           type: 'info',
-          text: `Enter ${thread.dealer_name}'s email or send your opening offer via Gmail to link the thread.`,
+          text: `Send your opening email to ${thread.dealer_name} first to link the Gmail thread.`,
         });
       } else {
         setOutreachBanner({
@@ -217,15 +332,18 @@ export default function NegotiationArenaView({
     }
   }
 
-  async function handlePrepareRealOffers() {
+  async function handlePrepareRealOffers(styleOverride = negotiationStyle) {
     setPreparingReal(true);
     setArenaBanner(null);
     setOutreachBanner(null);
     try {
-      await onPrepareOpeningOffers?.(aggression);
+      await onPrepareOpeningOffers?.(aggression, null, null, styleOverride, 24);
       setOutreachBanner({
         type: 'success',
-        text: `Drafted clean Round-1 Opening Offers for ${vehicles.length} car${vehicles.length === 1 ? '' : 's'}. Enter each dealer's email and tap Send via Gmail when ready.`,
+        text:
+          styleOverride === 'bumble_reverse_bid'
+            ? `Drafted 24-Hour Reverse-Bid invites for ${vehicles.length} dealer${vehicles.length === 1 ? '' : 's'} (email-only, lowest clean OTD wins). Tap Send All Ready when set.`
+            : `Drafted Direct Round-1 OTD offers for ${vehicles.length} dealer${vehicles.length === 1 ? '' : 's'}. Tap Send All Ready when set.`,
       });
     } catch (err) {
       setOutreachBanner({ type: 'error', text: err.message });
@@ -268,25 +386,6 @@ export default function NegotiationArenaView({
     setTimeout(() => setCopiedKey(''), 1800);
   }
 
-  function getLatestAgentMessage(thread) {
-    const agentMsgs = (thread.messages || []).filter((m) => m.sender === 'agent');
-    return agentMsgs[agentMsgs.length - 1] || null;
-  }
-
-  function getThreadEmail(thread) {
-    return (dealerEmails[thread.id] ?? thread.dealer_email ?? '').trim();
-  }
-
-  function isReadyToSend(thread) {
-    if (thread.mode === 'autonomous_sim') return false;
-    if (!getLatestAgentMessage(thread)) return false;
-    return (
-      thread.status === 'drafting' ||
-      thread.status === 'countered' ||
-      Boolean(freshCounterIds[thread.id])
-    );
-  }
-
   async function handleSaveEmailOnBlur(thread, rawValue) {
     const trimmed = String(rawValue || '').trim();
     const existing = String(thread.dealer_email || '').trim();
@@ -294,12 +393,16 @@ export default function NegotiationArenaView({
     try {
       await onUpdateContact?.(thread, { dealer_email: trimmed });
     } catch {
-      // Quietly ignore transient blur save errors; email stays in local state for send
+      // keep in local input state
     }
   }
 
   function toggleStatusFilter(key) {
     setStatusFilter((prev) => (prev === key ? 'all' : key));
+  }
+
+  function toggleExpandCard(threadId) {
+    setExpandedCardIds((prev) => ({ ...prev, [threadId]: !prev[threadId] }));
   }
 
   async function handleAuthorizeGmailInline() {
@@ -309,7 +412,7 @@ export default function NegotiationArenaView({
       setGmailAuthed(true);
       setOutreachBanner({
         type: 'success',
-        text: 'Gmail connected — you can now send offers in-thread and sync dealer replies automatically.',
+        text: 'Gmail connected — you can now send all offers in one tap and auto-sync dealer replies.',
       });
     } catch (err) {
       setOutreachBanner({ type: 'error', text: err.message });
@@ -322,7 +425,12 @@ export default function NegotiationArenaView({
     const email = getThreadEmail(thread);
     const phone = (dealerPhones[thread.id] ?? thread.dealer_phone ?? '').trim();
     const ctx = getThreadSyncContext(thread);
-    const subject = ctx.lastSubject || `Out-The-Door Offer — ${thread.vehicle_label}`;
+    const isReverseBid = latest.action === 'reverse_bid_invite';
+    const subject =
+      ctx.lastSubject ||
+      (isReverseBid
+        ? `24-Hour OTD Bid Request — ${thread.vehicle_label}`
+        : `Out-The-Door Offer — ${thread.vehicle_label}`);
 
     if ((channel === 'gmail_draft' || channel === 'gmail_send') && !email) {
       setOutreachBanner({ type: 'error', text: `Enter a dealer email address for ${thread.dealer_name} first.` });
@@ -368,7 +476,7 @@ export default function NegotiationArenaView({
     if (!readyThreads.length) {
       setOutreachBanner({
         type: 'info',
-        text: 'Enter at least one dealer email in the Status Tracker below to enable one-tap send.',
+        text: 'No dealers with emails are ready to send yet. Tap "Auto-Find Emails" or add an email below.',
       });
       return;
     }
@@ -377,7 +485,12 @@ export default function NegotiationArenaView({
       const latest = getLatestAgentMessage(thread);
       const target = getThreadEmail(thread);
       const ctx = getThreadSyncContext(thread);
-      const subject = ctx.lastSubject || `Out-The-Door Offer — ${thread.vehicle_label}`;
+      const isReverseBid = latest?.action === 'reverse_bid_invite';
+      const subject =
+        ctx.lastSubject ||
+        (isReverseBid
+          ? `24-Hour OTD Bid Request — ${thread.vehicle_label}`
+          : `Out-The-Door Offer — ${thread.vehicle_label}`);
       const offerOtd = latest?.offer_otd || thread.target_otd;
       return {
         thread,
@@ -386,7 +499,7 @@ export default function NegotiationArenaView({
         body: latest.content,
         threadId: ctx.threadId,
         inReplyTo: ctx.lastRfcMessageId,
-        offerLabel: offerOtd ? `${fmtMoney(offerOtd)} OTD` : 'Tailored Offer',
+        offerLabel: offerOtd ? `${fmtMoney(offerOtd)} OTD` : 'Tailored Bid',
       };
     });
 
@@ -404,7 +517,7 @@ export default function NegotiationArenaView({
       recipientsList,
       itemCount: items.length,
       target: `${items.length} dealer${items.length === 1 ? '' : 's'}`,
-      subject: items.length === 1 ? items[0].subject : 'Tailored Out-The-Door Offer per Dealer',
+      subject: items.length === 1 ? items[0].subject : 'Tailored OTD Bid Request per Dealer',
       body: items[0].body,
       title: isSend
         ? `Confirm Send All Ready Emails (${items.length})`
@@ -497,7 +610,7 @@ export default function NegotiationArenaView({
           setOutreachBanner({
             type: 'success',
             text: isSend
-              ? `Sent ${okCount} negotiation email${okCount === 1 ? '' : 's'} via Gmail! All sent threads are now Awaiting Reply — tap "Sync Dealer Replies" anytime to pull responses automatically.`
+              ? `Sent ${okCount} email${okCount === 1 ? '' : 's'} via Gmail! Your 24-hour Reverse-Bid clock is running — incoming dealer bids will auto-sync right here.`
               : `Saved ${okCount} draft${okCount === 1 ? '' : 's'} in your Gmail Drafts folder.`,
           });
         } else if (okCount > 0) {
@@ -535,7 +648,7 @@ export default function NegotiationArenaView({
         );
         setOutreachBanner({
           type: 'success',
-          text: `Saved Gmail draft to ${target}${res?.threadId ? ' (linked to thread for automatic reply sync)' : ''}.`,
+          text: `Saved Gmail draft to ${target}.`,
         });
       } else if (channel === 'gmail_send') {
         const res = await sendGmailMessage({
@@ -571,7 +684,7 @@ export default function NegotiationArenaView({
         });
         setOutreachBanner({
           type: 'success',
-          text: `Sent email to ${target} via Gmail. Tap "Sync Dealer Replies" anytime to pull their response automatically.`,
+          text: `Sent email to ${target} via Gmail. Replies will auto-sync in-thread.`,
         });
       } else if (channel === 'sms_twilio') {
         const res = await api.sendSms({
@@ -595,7 +708,7 @@ export default function NegotiationArenaView({
         );
         setOutreachBanner({
           type: 'success',
-          text: `Sent SMS via Twilio to ${target} (SID: ${res?.sid || 'queued'}).`,
+          text: `Sent SMS via Twilio to ${target}.`,
         });
       }
       setPendingAction(null);
@@ -607,7 +720,6 @@ export default function NegotiationArenaView({
     }
   }
 
-  const activeThreads = negotiations || [];
   const hasSimulatedThreads = activeThreads.some((t) => t.mode === 'autonomous_sim');
   const readyWithEmail = activeThreads.filter((t) => isReadyToSend(t) && Boolean(getThreadEmail(t)));
   const needsEmailThreads = activeThreads.filter((t) => isReadyToSend(t) && !getThreadEmail(t));
@@ -627,216 +739,250 @@ export default function NegotiationArenaView({
       : statusFilter === 'closed'
       ? closedThreads
       : activeThreads;
-  const realNegotiatedThreads = activeThreads.filter(
-    (t) => t.mode !== 'autonomous_sim' && (t.rounds_completed > 0 || t.savings_achieved > 0)
-  );
-  const bestThread =
-    realNegotiatedThreads.length > 0
-      ? (() => {
-          const accepted = realNegotiatedThreads.filter((n) => n.status === 'accepted');
-          const pool = accepted.length > 0 ? accepted : realNegotiatedThreads;
-          const top = [...pool].sort((a, b) => a.current_dealer_otd - b.current_dealer_otd)[0];
-          return {
-            isSimulated: false,
-            dealer_name: top.dealer_name,
-            vehicle_label: top.vehicle_label,
-            initial_otd: top.initial_otd,
-            final_otd: top.current_dealer_otd,
-            savings: Math.max(0, top.initial_otd - top.current_dealer_otd),
-            status: top.status,
-          };
-        })()
-      : arenaBanner?.winner
-      ? { ...arenaBanner.winner, isSimulated: true }
-      : null;
+
+  // Live Reverse-Bid Leaderboard: dealers who have submitted real bids
+  const realBidThreads = [...activeThreads]
+    .filter((t) => t.mode !== 'autonomous_sim' && (t.rounds_completed > 0 || t.savings_achieved > 0))
+    .sort((a, b) => a.current_dealer_otd - b.current_dealer_otd);
+  const topBidThread = realBidThreads[0] || null;
+  const beatLeaderChallengers = topBidThread
+    ? activeThreads.filter(
+        (t) =>
+          t.id !== topBidThread.id &&
+          t.mode !== 'autonomous_sim' &&
+          t.status !== 'walked_away' &&
+          t.status !== 'accepted' &&
+          Boolean(getThreadEmail(t))
+      )
+    : [];
+
+  async function handleRunBeatTheLeader() {
+    if (!topBidThread || !beatLeaderChallengers.length || !onStageBeatTheLeader) return;
+    setStagingBeatLeader(true);
+    setOutreachBanner(null);
+    try {
+      const staged = await onStageBeatTheLeader(topBidThread, beatLeaderChallengers);
+      setOutreachBanner({
+        type: 'success',
+        text: `Drafted "Beat ${fmtMoney(topBidThread.current_dealer_otd)} OTD" final-round challenge for ${staged} competing dealer${staged === 1 ? '' : 's'} — tap Send All Ready to fire!`,
+      });
+    } catch (err) {
+      setOutreachBanner({ type: 'error', text: err.message });
+    } finally {
+      setStagingBeatLeader(false);
+    }
+  }
+
+  const visibleDetailCards = showAllCards
+    ? filteredThreads
+    : filteredThreads.filter((t) => expandedCardIds[t.id] || freshCounterIds[t.id]);
 
   return (
     <section>
+      {/* Clean Single-Row Header */}
       <div className="step-action-bar">
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="step-kicker">Step 3 of 3 · Real Async Dealer Negotiation</div>
+          <div className="step-kicker">Step 3 of 3 · Reverse-Bid &amp; Async Gmail</div>
           <h1 className="page-title" style={{ marginBottom: 2 }}>
-            Negotiate Across Dealers
+            Let Dealers Bid for You
           </h1>
           <p className="page-subtitle">
-            Review your tailored Opening Offer for each dealer, send via Gmail, and sync real
-            dealer replies automatically in-thread.
+            Dealer emails are harvested automatically. Set your 24h Reverse-Bid rules, tap{' '}
+            <strong>Send All Ready</strong>, and watch bids auto-sync.
           </p>
         </div>
 
         <div className="arena-controls">
-          <select
-            id="arena-aggression"
-            className="select responsive-select"
-            value={aggression}
-            onChange={(e) => setAggression(e.target.value)}
-          >
-            <option value="gentle">Gentle Strategy</option>
-            <option value="balanced">Balanced Strategy</option>
-            <option value="aggressive">Aggressive Strategy</option>
-          </select>
-
-          <button
-            id="btn-prepare-real-offers"
-            type="button"
-            className="btn btn-primary"
-            disabled={preparingReal || vehicles.length === 0}
-            onClick={handlePrepareRealOffers}
-          >
-            <Mail size={15} />
-            {preparingReal
-              ? 'Drafting Offers…'
-              : `Draft Real Opening Offers (${vehicles.length})`}
-          </button>
-
-          <button
-            id="btn-run-autonomous"
-            type="button"
-            className="btn btn-secondary"
-            title="Preview how a 4-round simulated negotiation might play out (does not email dealers)"
-            disabled={running || vehicles.length === 0}
-            onClick={handleRunAutonomous}
-          >
-            <Zap size={14} />
-            {running ? 'Simulating…' : 'Practice Sim'}
-          </button>
-        </div>
-      </div>
-
-      {/* 1-Click Gmail Connect + Async Reply Sync Bar */}
-      <div className="alert-banner info">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <Inbox size={16} />
-          <span>
-            <strong>Async Gmail Thread Sync:</strong>{' '}
-            {gmailAuthed
-              ? `Connected${lastSyncedAt ? ` · Last checked ${lastSyncedAt}` : ''} — dealer replies sync directly from your Gmail threads.`
-              : 'Connect Gmail with normal Google sign-in to send in-thread offers and auto-import dealer replies.'}
-          </span>
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           {!gmailAuthed ? (
             <GoogleAuthorizeButton
               id="btn-auth-gmail-bar"
-              label="Connect Gmail with Google"
+              label="Connect Gmail"
               onClick={handleAuthorizeGmailInline}
             />
           ) : (
             <button
               id="btn-sync-all-gmail"
               type="button"
-              className="btn btn-primary btn-sm"
+              className="btn btn-secondary btn-sm"
               disabled={syncingAll || activeThreads.length === 0}
               onClick={() => handleSyncAllReplies({ interactive: true })}
             >
               <RefreshCw size={13} />
-              {syncingAll ? 'Checking Gmail…' : 'Sync Dealer Replies'}
+              {syncingAll
+                ? 'Syncing…'
+                : lastSyncedAt
+                ? `Synced ${lastSyncedAt}`
+                : 'Sync Replies'}
             </button>
           )}
           <button
-            id="btn-open-outreach-settings"
+            id="btn-toggle-arena-options"
             type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={onOpenSettings}
+            className="btn btn-secondary btn-sm"
+            onClick={() => setOptionsOpen((v) => !v)}
           >
-            Settings
+            <SlidersHorizontal size={13} />
+            Playbook &amp; Options
+            {optionsOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
         </div>
       </div>
 
-      {/* Live Calendar Timing Leverage Strip + Dealer-Beating Playbook Toggle */}
-      <div
-        className={`timing-leverage-bar ${
-          timing.is_year_end || timing.is_quarter_end || timing.is_month_end ? 'peak' : ''
-        }`}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
-          <CalendarClock size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-          <div style={{ fontSize: 13 }}>
-            <strong>{timing.window_label}</strong>{' '}
-            <span className="badge badge-green mono" style={{ marginLeft: 4 }}>
-              Leverage {timing.leverage_score}/100
-            </span>
-            <span style={{ color: 'var(--ink-secondary)', marginLeft: 8 }}>
-              {timing.days_left_in_month}d to Month-End · {timing.days_left_in_quarter}d to
-              Quarter-End
-            </span>
-          </div>
+      {/* Bumble Reverse-Bid vs Classic OTD Mode Pill Bar */}
+      <div className="reverse-bid-bar">
+        <div className="reverse-bid-toggle-group">
+          <button
+            id="btn-mode-reverse-bid"
+            type="button"
+            className={`seg-btn ${negotiationStyle === 'bumble_reverse_bid' ? 'active' : ''}`}
+            onClick={() => {
+              setNegotiationStyle('bumble_reverse_bid');
+              if (vehicles.length > 0) handlePrepareRealOffers('bumble_reverse_bid');
+            }}
+            disabled={preparingReal}
+          >
+            <Clock size={13} /> Reverse-Bid (24h Clock)
+          </button>
+          <button
+            id="btn-mode-direct-otd"
+            type="button"
+            className={`seg-btn ${negotiationStyle === 'direct_otd' ? 'active' : ''}`}
+            onClick={() => {
+              setNegotiationStyle('direct_otd');
+              if (vehicles.length > 0) handlePrepareRealOffers('direct_otd');
+            }}
+            disabled={preparingReal}
+          >
+            <Mail size={13} /> Direct OTD Offer
+          </button>
         </div>
-        <button
-          id="btn-toggle-dealer-playbook"
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => setPlaybookOpen((v) => !v)}
-        >
-          <Shield size={13} />
-          Dealer-Beating Playbook ({DEALER_GAMES_PLAYBOOK.length})
-          {playbookOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-        </button>
+        <div className="reverse-bid-hint">
+          {negotiationStyle === 'bumble_reverse_bid' ? (
+            <span>
+              <strong>Bumble Mode:</strong> You make the first move — dealers get 24h to reply by
+              email with their lowest OTD bid (no spam calls).
+            </span>
+          ) : (
+            <span>
+              <strong>Direct Mode:</strong> Opens with a firm itemized OTD anchor offer for each car.
+            </span>
+          )}
+        </div>
       </div>
 
-      {playbookOpen && (
-        <div className="panel" style={{ marginBottom: 18 }}>
-          <div className="panel-header">
-            <h2 className="panel-title">
-              <Shield size={15} /> Beat Dealer Games &amp; Quota Timing Playbook
-            </h2>
-            <span className="badge badge-green">Auto-Applied to All Drafted Offers</span>
-          </div>
-          <div className="panel-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="inline-note" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <strong style={{ color: 'var(--accent)' }}>
-                Current Timing Edge ({timing.window_label}):
-              </strong>
-              {timing.pro_tips.map((tip, i) => (
-                <div key={i} style={{ fontSize: 12.5 }}>
-                  • {tip}
-                </div>
-              ))}
+      {/* Collapsible Playbook, Timing & Advanced Options Drawer */}
+      {optionsOpen && (
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <div className="panel-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  id="arena-aggression"
+                  className="select responsive-select"
+                  value={aggression}
+                  onChange={(e) => setAggression(e.target.value)}
+                >
+                  <option value="gentle">Gentle Target</option>
+                  <option value="balanced">Balanced Target</option>
+                  <option value="aggressive">Aggressive Target</option>
+                </select>
+
+                <button
+                  id="btn-prepare-real-offers"
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={preparingReal || vehicles.length === 0}
+                  onClick={() => handlePrepareRealOffers(negotiationStyle)}
+                >
+                  <Mail size={13} />
+                  {preparingReal ? 'Redrafting…' : `Redraft All (${vehicles.length})`}
+                </button>
+
+                <button
+                  id="btn-run-autonomous"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  title="Dry-run simulation only — does not email dealers"
+                  disabled={running || vehicles.length === 0}
+                  onClick={handleRunAutonomous}
+                >
+                  <Zap size={13} />
+                  {running ? 'Simulating…' : 'Practice Sim'}
+                </button>
+
+                <button
+                  id="btn-open-outreach-settings"
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onOpenSettings}
+                >
+                  Gmail / SMS Settings
+                </button>
+              </div>
+
+              <button
+                id="btn-toggle-dealer-playbook"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setPlaybookOpen((v) => !v)}
+              >
+                <Shield size={13} />
+                Dealer Playbook ({DEALER_GAMES_PLAYBOOK.length})
+                {playbookOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
             </div>
 
-            <div className="playbook-grid">
-              {DEALER_GAMES_PLAYBOOK.map((game) => {
-                const targetStr = activeThreads[0]?.target_otd
-                  ? fmtMoney(activeThreads[0].target_otd)
-                  : 'my target OTD';
-                const vehStr = activeThreads[0]?.vehicle_label || 'vehicle';
-                const script = game.buildScript(targetStr, vehStr);
-                const copyId = `playbook-${game.id}`;
-                return (
-                  <div key={game.id} className="playbook-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                      <h4>{game.title}</h4>
-                      <span className="badge badge-neutral">{game.category}</span>
-                    </div>
-                    <p className="playbook-detail">
-                      <strong>Why they do it:</strong> {game.dealer_motive}
-                    </p>
-                    <p className="playbook-detail">
-                      <strong>Your counter:</strong> {game.counter_move}
-                    </p>
-                    <div className="playbook-script">&ldquo;{script}&rdquo;</div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto' }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => copyMessage(copyId, script)}
-                      >
-                        {copiedKey === copyId ? (
-                          <>
-                            <Check size={12} /> Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={12} /> Copy Counter-Script
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="inline-note" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <CalendarClock size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              <span>
+                <strong>{timing.window_label}</strong> ·{' '}
+                <span className="mono">Leverage {timing.leverage_score}/100</span> ·{' '}
+                {timing.days_left_in_month}d to Month-End · {timing.days_left_in_quarter}d to
+                Quarter-End
+              </span>
             </div>
+
+            {playbookOpen && (
+              <div className="playbook-grid">
+                {DEALER_GAMES_PLAYBOOK.map((game) => {
+                  const targetStr = activeThreads[0]?.target_otd
+                    ? fmtMoney(activeThreads[0].target_otd)
+                    : 'my target OTD';
+                  const vehStr = activeThreads[0]?.vehicle_label || 'vehicle';
+                  const script = game.buildScript(targetStr, vehStr);
+                  const copyId = `playbook-${game.id}`;
+                  return (
+                    <div key={game.id} className="playbook-card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                        <h4>{game.title}</h4>
+                        <span className="badge badge-neutral">{game.category}</span>
+                      </div>
+                      <p className="playbook-detail">
+                        <strong>Counter:</strong> {game.counter_move}
+                      </p>
+                      <div className="playbook-script">&ldquo;{script}&rdquo;</div>
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => copyMessage(copyId, script)}
+                        >
+                          {copiedKey === copyId ? (
+                            <>
+                              <Check size={12} /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} /> Copy Script
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -852,19 +998,18 @@ export default function NegotiationArenaView({
           }}
         >
           <span>
-            <strong>Practice Simulation Shown (No Emails Sent):</strong> These 4-round transcripts
-            were generated as a dry-run preview—the dealers have not been contacted yet. Switch to
-            clean <strong>Real Opening Offers</strong> to start your actual Round 1 via Gmail.
+            <strong>Practice Simulation Shown (No Emails Sent):</strong> Switch back to real
+            Reverse-Bid invites to email dealers.
           </span>
           <button
             id="btn-reset-sim-to-real"
             type="button"
             className="btn btn-primary btn-sm"
             disabled={preparingReal}
-            onClick={handlePrepareRealOffers}
+            onClick={() => handlePrepareRealOffers(negotiationStyle)}
           >
             <Mail size={13} />
-            {preparingReal ? 'Resetting…' : 'Switch All to Real Opening Offers'}
+            {preparingReal ? 'Resetting…' : 'Switch All to Real Invites'}
           </button>
         </div>
       )}
@@ -875,9 +1020,10 @@ export default function NegotiationArenaView({
         </div>
       )}
 
-      {bestThread && (
+      {/* Live Reverse-Bid Leader + 1-Tap "Beat #1" Final Round */}
+      {topBidThread ? (
         <div className="winner-banner">
-          <div>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div
               style={{
                 display: 'flex',
@@ -890,31 +1036,66 @@ export default function NegotiationArenaView({
                 marginBottom: 4,
               }}
             >
-              <Trophy size={14} />{' '}
-              {bestThread.isSimulated
-                ? 'Practice Simulation Forecast (Not Sent)'
-                : 'Leading Real Dealer OTD Quote'}
+              <Trophy size={14} /> #1 Lowest Real OTD Bid
             </div>
             <h2>
-              {bestThread.dealer_name} — {bestThread.vehicle_label}
+              {topBidThread.dealer_name} — {topBidThread.vehicle_label}
             </h2>
             <p>
-              {bestThread.isSimulated
-                ? arenaBanner?.summary || 'Simulated 4-round preview of expected dealer concessions.'
-                : `Negotiated down from ${fmtMoney(bestThread.initial_otd)} OTD based on real dealer replies.`}
+              Down from {fmtMoney(topBidThread.initial_otd)} OTD across {realBidThreads.length}{' '}
+              responding dealer{realBidThreads.length === 1 ? '' : 's'}.
             </p>
+            {beatLeaderChallengers.length > 0 && (
+              <button
+                id="btn-beat-the-leader"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginTop: 10 }}
+                disabled={stagingBeatLeader}
+                onClick={handleRunBeatTheLeader}
+              >
+                <Flame size={13} />
+                {stagingBeatLeader
+                  ? 'Drafting Final Round…'
+                  : `Challenge ${beatLeaderChallengers.length} Other Dealer${
+                      beatLeaderChallengers.length === 1 ? '' : 's'
+                    } to Beat ${fmtMoney(topBidThread.current_dealer_otd)}`}
+              </button>
+            )}
           </div>
           <div className="winner-figures">
             <div className="winner-stat">
-              <span>{bestThread.isSimulated ? 'Projected OTD' : 'Best Real OTD'}</span>
-              <strong>{fmtMoney(bestThread.final_otd)}</strong>
+              <span>#1 Real OTD</span>
+              <strong>{fmtMoney(topBidThread.current_dealer_otd)}</strong>
             </div>
             <div className="winner-stat">
-              <span>{bestThread.isSimulated ? 'Est. Savings' : 'Total Saved'}</span>
-              <strong style={{ color: '#a7f3d0' }}>-{fmtMoney(bestThread.savings)}</strong>
+              <span>Saved</span>
+              <strong style={{ color: '#a7f3d0' }}>
+                -{fmtMoney(Math.max(0, topBidThread.initial_otd - topBidThread.current_dealer_otd))}
+              </strong>
             </div>
           </div>
         </div>
+      ) : (
+        arenaBanner?.winner && (
+          <div className="winner-banner">
+            <div>
+              <div style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.08em', opacity: 0.85, marginBottom: 4 }}>
+                <Trophy size={13} /> Practice Simulation Forecast (Not Sent)
+              </div>
+              <h2>
+                {arenaBanner.winner.dealer_name} — {arenaBanner.winner.vehicle_label}
+              </h2>
+              <p>{arenaBanner.summary}</p>
+            </div>
+            <div className="winner-figures">
+              <div className="winner-stat">
+                <span>Projected OTD</span>
+                <strong>{fmtMoney(arenaBanner.winner.final_otd)}</strong>
+              </div>
+            </div>
+          </div>
+        )
       )}
 
       {activeThreads.length === 0 ? (
@@ -927,39 +1108,69 @@ export default function NegotiationArenaView({
               margin: '0 0 8px',
             }}
           >
-            Ready to negotiate {vehicles.length} shortlisted car{vehicles.length === 1 ? '' : 's'}
+            Ready to invite {vehicles.length} dealer{vehicles.length === 1 ? '' : 's'} to bid
           </h2>
           <p style={{ color: 'var(--ink-secondary)', maxWidth: 540, margin: '0 auto 20px' }}>
-            Tap <strong>Draft Real Opening Offers</strong> above to generate clean Round-1 OTD
-            emails for every shortlisted dealer—nothing is sent until you approve.
+            We&apos;ll automatically harvest dealer emails and draft 24-hour Reverse-Bid invites so
+            dealers compete for your business—nothing is sent until you tap Confirm.
           </p>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+            {vehicles.length > 0 && (
+              <button
+                id="btn-draft-all-empty"
+                type="button"
+                className="btn btn-primary"
+                disabled={preparingReal}
+                onClick={() => handlePrepareRealOffers(negotiationStyle)}
+              >
+                <Sparkles size={15} />
+                {preparingReal
+                  ? 'Drafting Invites…'
+                  : `Draft 24h Reverse-Bid Invites (${vehicles.length})`}
+              </button>
+            )}
             {vehicles.map((v) => (
               <button
                 key={v.id}
                 id={`btn-init-plan-${v.id}`}
                 className="btn btn-secondary btn-sm"
-                onClick={() => onInitCopilotPlan(v, aggression)}
+                onClick={() => onInitCopilotPlan(v, aggression, negotiationStyle)}
               >
-                <MessageSquare size={14} /> Draft Opening Offer: {v.year} {v.make} {v.model}
+                <MessageSquare size={14} /> {v.year} {v.make} {v.model}
               </button>
             ))}
           </div>
         </div>
       ) : (
         <>
-          {/* Simple Status Tracker + 1-Tap Send All Ready */}
-          <div className="panel" style={{ marginBottom: 18 }}>
+          {/* Simple Status Tracker + Auto-Harvest + 1-Tap Send All Ready */}
+          <div className="panel" style={{ marginBottom: 16 }}>
             <div className="panel-header" style={{ flexWrap: 'wrap', gap: 10 }}>
               <div style={{ minWidth: 0 }}>
                 <h2 className="panel-title">
                   <ListChecks size={16} /> Simple Status Tracker
                 </h2>
                 <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-                  Enter dealer emails once (auto-saved) and send all ready offers in one tap.
+                  {harvestingEmails
+                    ? 'Harvesting dealer emails from dealership websites…'
+                    : 'Tap any dealer row to inspect or edit their email draft.'}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                {needsEmailThreads.length > 0 && (
+                  <button
+                    id="btn-auto-harvest-emails"
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={harvestingEmails}
+                    onClick={() => runAutoHarvest(needsEmailThreads, { silent: false })}
+                  >
+                    <Sparkles size={13} />
+                    {harvestingEmails
+                      ? 'Finding Emails…'
+                      : `Auto-Find Emails (${needsEmailThreads.length})`}
+                  </button>
+                )}
                 <button
                   id="btn-send-all-ready"
                   type="button"
@@ -1013,7 +1224,7 @@ export default function NegotiationArenaView({
                   className={`tracker-stat-tile ${statusFilter === 'awaiting' ? 'active' : ''}`}
                   onClick={() => toggleStatusFilter('awaiting')}
                 >
-                  <span>Awaiting Reply</span>
+                  <span>Awaiting Bid</span>
                   <strong>{awaitingThreads.length}</strong>
                 </button>
                 <button
@@ -1028,44 +1239,89 @@ export default function NegotiationArenaView({
               </div>
 
               <div className="tracker-rows">
-                {activeThreads.map((thread) => {
+                {filteredThreads.map((thread) => {
                   const rowEmail = dealerEmails[thread.id] ?? thread.dealer_email ?? '';
                   const trimmedEmail = rowEmail.trim();
                   const ready = isReadyToSend(thread);
+                  const hMeta = harvestMeta[thread.id];
+                  const countdown = getBidCountdown(thread);
+                  const isExpanded = Boolean(showAllCards || expandedCardIds[thread.id]);
+                  const latestAgent = getLatestAgentMessage(thread);
+                  const isNoHaggle = Boolean(hMeta?.no_haggle) || /\b(carvana|carmax)\b/i.test(thread.dealer_name || '');
+
                   const rowBadgeClass =
                     thread.mode === 'autonomous_sim'
                       ? 'badge-amber'
+                      : isNoHaggle
+                      ? 'badge-neutral'
                       : ready && !trimmedEmail
                       ? 'badge-amber'
                       : ready && trimmedEmail
                       ? 'badge-green'
+                      : countdown?.expired
+                      ? 'badge-red'
                       : statusBadge(thread);
+
                   const rowBadgeText =
                     thread.mode === 'autonomous_sim'
                       ? 'Practice Sim'
+                      : isNoHaggle
+                      ? 'No-Haggle'
                       : ready && !trimmedEmail
-                      ? 'Needs Email'
+                      ? hMeta?.contact_url
+                        ? 'Web Form Only'
+                        : 'Needs Email'
                       : ready && trimmedEmail
                       ? 'Ready to Send'
+                      : countdown
+                      ? countdown.label
                       : statusLabel(thread);
 
                   return (
                     <div key={`tracker-${thread.id}`} className="tracker-row">
                       <div className="tracker-row-dealer">
                         <strong>{thread.dealer_name}</strong>
-                        <span>{thread.vehicle_label}</span>
+                        <span>
+                          {thread.vehicle_label}
+                          {hMeta?.email_role && trimmedEmail ? ` · ${hMeta.email_role}` : ''}
+                        </span>
                       </div>
-                      <input
-                        id={`tracker-email-${thread.id}`}
-                        type="email"
-                        className="input tracker-email-input"
-                        placeholder="Add dealer email for 1-tap send…"
-                        value={rowEmail}
-                        onChange={(e) =>
-                          setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
-                        }
-                        onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
-                      />
+
+                      <div className="tracker-email-cell">
+                        <input
+                          id={`tracker-email-${thread.id}`}
+                          type="email"
+                          className="input tracker-email-input"
+                          placeholder={
+                            isNoHaggle
+                              ? 'Fixed-price retailer (no email negotiation)'
+                              : harvestingEmails
+                              ? 'Finding dealer email…'
+                              : 'Dealer email (auto-saved)…'
+                          }
+                          value={rowEmail}
+                          onChange={(e) =>
+                            setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
+                          }
+                          onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
+                        />
+                        {!trimmedEmail && hMeta?.contact_url && latestAgent && (
+                          <a
+                            href={hMeta.contact_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-ghost btn-sm"
+                            style={{ marginTop: 4, fontSize: 12, padding: '3px 8px' }}
+                            onClick={() => copyMessage(`form-${thread.id}`, latestAgent.content)}
+                          >
+                            <ExternalLink size={12} />
+                            {copiedKey === `form-${thread.id}`
+                              ? 'Copied! Opening Form…'
+                              : 'Copy Offer & Open Dealer Form'}
+                          </a>
+                        )}
+                      </div>
+
                       <div className="tracker-row-otd">
                         <div>
                           <strong>{fmtMoney(thread.current_dealer_otd)}</strong>
@@ -1074,58 +1330,77 @@ export default function NegotiationArenaView({
                           Target {fmtMoney(thread.target_otd)}
                         </div>
                       </div>
-                      <span className={`badge ${rowBadgeClass}`}>{rowBadgeText}</span>
+
+                      <div className="tracker-row-actions">
+                        <span className={`badge ${rowBadgeClass}`}>{rowBadgeText}</span>
+                        <button
+                          id={`btn-toggle-card-${thread.id}`}
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '4px 8px', fontSize: 12 }}
+                          onClick={() => toggleExpandCard(thread.id)}
+                        >
+                          {isExpanded ? (
+                            <>
+                              Hide <ChevronUp size={13} />
+                            </>
+                          ) : (
+                            <>
+                              Draft <ChevronDown size={13} />
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
               </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  paddingTop: 4,
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                  {statusFilter !== 'all'
+                    ? `Filtered: showing ${filteredThreads.length} of ${activeThreads.length} dealers`
+                    : `${activeThreads.length} active dealer${activeThreads.length === 1 ? '' : 's'} tracked`}
+                </span>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {statusFilter !== 'all' && (
+                    <button
+                      id="btn-clear-status-filter"
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setStatusFilter('all')}
+                    >
+                      Show All ({activeThreads.length})
+                    </button>
+                  )}
+                  <button
+                    id="btn-toggle-all-cards"
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowAllCards((v) => !v)}
+                  >
+                    {showAllCards
+                      ? 'Collapse All Email Drafts'
+                      : `Inspect All Email Drafts (${filteredThreads.length})`}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          {statusFilter !== 'all' && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                marginBottom: 12,
-                fontSize: 13,
-                color: 'var(--ink-secondary)',
-              }}
-            >
-              <span>
-                Showing <strong>{filteredThreads.length}</strong> of{' '}
-                <strong>{activeThreads.length}</strong> dealer
-                {activeThreads.length === 1 ? '' : 's'}
-              </span>
-              <button
-                id="btn-clear-status-filter"
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setStatusFilter('all')}
-              >
-                Show All Dealers
-              </button>
-            </div>
-          )}
-
-          {filteredThreads.length === 0 ? (
-            <div className="panel panel-pad" style={{ textAlign: 'center', padding: '28px 18px' }}>
-              <p style={{ margin: '0 0 12px', color: 'var(--ink-secondary)' }}>
-                No dealers currently match this status filter.
-              </p>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setStatusFilter('all')}
-              >
-                Show All Dealers ({activeThreads.length})
-              </button>
-            </div>
-          ) : (
+          {/* Expanded Dealer Cards (on-demand — keeps mobile clean & scannable!) */}
+          {visibleDetailCards.length > 0 && (
             <div className="arena-grid">
-              {filteredThreads.map((thread) => {
+              {visibleDetailCards.map((thread) => {
                 const isSimulated = thread.mode === 'autonomous_sim';
                 const saved = Math.max(0, thread.initial_otd - thread.current_dealer_otd);
                 const latestAgent = getLatestAgentMessage(thread);
@@ -1134,6 +1409,7 @@ export default function NegotiationArenaView({
                 const syncCtx = getThreadSyncContext(thread);
                 const isLinked = Boolean(syncCtx.threadId);
                 const hasFreshCounter = Boolean(freshCounterIds[thread.id]);
+                const countdown = getBidCountdown(thread);
                 const smsHref =
                   currentPhone && latestAgent
                     ? `sms:${encodeURIComponent(currentPhone)}?body=${encodeURIComponent(latestAgent.content)}`
@@ -1149,11 +1425,16 @@ export default function NegotiationArenaView({
                           {isSimulated
                             ? `Simulated ${thread.rounds_completed}-round preview`
                             : thread.rounds_completed === 0
-                            ? 'Opening offer (not sent yet)'
+                            ? 'Round 1 (ready to send)'
                             : `${thread.rounds_completed} real round${thread.rounds_completed === 1 ? '' : 's'}`}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        {countdown && (
+                          <span className={`badge ${countdown.expired ? 'badge-red' : 'badge-amber'}`}>
+                            <Clock size={11} /> {countdown.label}
+                          </span>
+                        )}
                         {isLinked && (
                           <span className="badge badge-green" title="Linked to your Gmail thread">
                             <Link2 size={11} /> Thread Linked
@@ -1179,8 +1460,7 @@ export default function NegotiationArenaView({
                           borderBottom: '1px solid var(--border-hairline)',
                         }}
                       >
-                        New dealer email synced — counter-offer drafted below. Tap &ldquo;Send Reply in
-                        Thread&rdquo; when ready.
+                        New dealer bid synced — counter-offer drafted below.
                       </div>
                     )}
 
@@ -1206,19 +1486,6 @@ export default function NegotiationArenaView({
                         </strong>
                       </div>
                     </div>
-
-                    {thread.leverage_points?.length > 0 && (
-                      <div
-                        style={{
-                          padding: '10px 18px',
-                          borderBottom: '1px solid var(--border-hairline)',
-                          fontSize: 12.5,
-                          color: 'var(--ink-secondary)',
-                        }}
-                      >
-                        <strong>Active Leverage:</strong> {thread.leverage_points.join(' · ')}
-                      </div>
-                    )}
 
                     <div className="transcript">
                       {(thread.messages || []).map((msg, idx) => {
@@ -1270,16 +1537,14 @@ export default function NegotiationArenaView({
                       })}
                     </div>
 
-                    {/* Real Gmail In-Thread Send, Sync & SMS Controls */}
                     {latestAgent && (
                       <div className="outreach-bar">
                         <div className="field-grid" style={{ gap: 8 }}>
                           <input
                             id={`email-${thread.id}`}
                             type="email"
-                            className="input"
-                            style={{ padding: '6px 9px', fontSize: 13 }}
-                            placeholder="Dealer email (used to send & sync replies)"
+                            className="input tracker-email-input"
+                            placeholder="Dealer email"
                             value={currentEmail}
                             onChange={(e) =>
                               setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
@@ -1288,9 +1553,8 @@ export default function NegotiationArenaView({
                           />
                           <input
                             id={`phone-${thread.id}`}
-                            className="input mono"
-                            style={{ padding: '6px 9px', fontSize: 13 }}
-                            placeholder="Dealer phone (optional SMS)"
+                            className="input mono tracker-email-input"
+                            placeholder="Dealer phone (optional)"
                             value={currentPhone}
                             onChange={(e) =>
                               setDealerPhones((prev) => ({ ...prev, [thread.id]: e.target.value }))
@@ -1322,7 +1586,7 @@ export default function NegotiationArenaView({
                             onClick={() => handleSyncCard(thread)}
                           >
                             <RefreshCw size={13} />
-                            {syncingThreadId === thread.id ? 'Syncing…' : 'Sync Replies'}
+                            {syncingThreadId === thread.id ? 'Syncing…' : 'Sync'}
                           </button>
                           {smsHref && (
                             <a href={smsHref} className="btn btn-ghost btn-sm">
@@ -1330,19 +1594,9 @@ export default function NegotiationArenaView({
                             </a>
                           )}
                         </div>
-                        {thread.outreach_log?.length > 0 && (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                            {thread.outreach_log.slice(-3).map((entry, oi) => (
-                              <span key={oi} className="badge badge-neutral">
-                                {entry.channel.toUpperCase()}: {entry.action.replace(/_/g, ' ')}
-                              </span>
-                            ))}
-                          </div>
-                        )}
                       </div>
                     )}
 
-                    {/* Collapsible Fallback for Phone / SMS Quotes (no copy/paste required for Gmail!) */}
                     <div className="copilot-box">
                       <details>
                         <summary

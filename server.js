@@ -22,6 +22,7 @@ import {
 } from './lib/negotiation.js';
 import { parseListingText, scrapeListingUrl } from './lib/scraper.js';
 import { findListingsForModels, parseHighlightedModel } from './lib/finder.js';
+import { harvestDealersBatch } from './lib/dealerHarvester.js';
 import { runAgentTurn } from './lib/agent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -190,11 +191,33 @@ app.post('/api/tco', (req, res) => {
   res.json(calculateTcoAndLoan(req.body || {}));
 });
 
+// ---------------- Automatic Dealer Contact Harvester ($0 Cost) ----------------
+
+app.post('/api/dealers/harvest', async (req, res) => {
+  const { dealers = [] } = req.body || {};
+  if (!Array.isArray(dealers) || dealers.length === 0) {
+    return res.json({ results: [] });
+  }
+  try {
+    const results = await harvestDealersBatch(dealers);
+    return res.json({ results });
+  } catch (err) {
+    return res.status(500).json({ error: err.message, results: [] });
+  }
+});
+
 // ---------------- Autonomous & Live Copilot Negotiation ----------------
 
 app.post('/api/negotiate/plan', (req, res) => {
-  const { vehicle, competing_vehicles = [], tax_rate = 0.0825, repair_credit = 0, aggression = 'balanced' } =
-    req.body || {};
+  const {
+    vehicle,
+    competing_vehicles = [],
+    tax_rate = 0.0825,
+    repair_credit = 0,
+    aggression = 'balanced',
+    style = 'bumble_reverse_bid',
+    bid_window_hours = 24,
+  } = req.body || {};
   if (!vehicle) return res.status(400).json({ error: 'Vehicle is required.' });
   res.json(
     buildNegotiationPlan({
@@ -203,6 +226,8 @@ app.post('/api/negotiate/plan', (req, res) => {
       taxRate: Number(tax_rate),
       repairCredit: Number(repair_credit),
       aggression,
+      style,
+      bidWindowHours: Number(bid_window_hours || 24),
     })
   );
 });
