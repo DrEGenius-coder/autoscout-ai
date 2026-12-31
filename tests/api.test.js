@@ -219,4 +219,37 @@ test('Gmail thread sync encodes In-Reply-To headers, strips quoted email replies
   assert.equal(ctx.syncedMessageIds.has('m2'), true);
 });
 
+import {
+  buildNegotiationPlan,
+  DEALER_GAMES_PLAYBOOK,
+  evaluateAndDraftCounter,
+  getDealerTimingIntelligence,
+} from '../lib/negotiation.js';
+
+test('getDealerTimingIntelligence scores Year-End/Q4 sprint higher than mid-month and injects close hook', () => {
+  const yearEnd = getDealerTimingIntelligence(new Date(2026, 11, 30)); // Dec 30
+  const midMonth = getDealerTimingIntelligence(new Date(2026, 4, 14)); // May 14
+  assert.equal(yearEnd.is_year_end, true);
+  assert.equal(yearEnd.is_quarter_end, true);
+  assert.ok(yearEnd.leverage_score >= 95);
+  assert.ok(yearEnd.leverage_score > midMonth.leverage_score);
+
+  const plan = buildNegotiationPlan({
+    vehicle: { id: 'v1', year: 2024, make: 'Mazda', model: 'CX-50', asking_price: 27000, mileage: 24000, dealer_name: 'Metro Mazda' },
+    now: new Date(2026, 11, 30),
+  });
+  assert.ok(/year-end|q4/i.test(plan.opening_message));
+  assert.ok(DEALER_GAMES_PLAYBOOK.length >= 8);
+
+  const evalRes = evaluateAndDraftCounter({
+    negotiation: { vehicle_id: 'v1', dealer_name: 'Metro Mazda', current_dealer_otd: 29500, target_otd: 27500, walk_away_otd: 28500, rounds_completed: 1 },
+    vehicle: { id: 'v1', year: 2024, make: 'Mazda', model: 'CX-50' },
+    dealerMessage: 'Come in and sit down so we can go over numbers — online price requires financing with us and includes our $1,295 recon fee at $29,200 OTD.',
+    now: new Date(2026, 11, 30),
+  });
+  assert.ok(evalRes.tactics_detected.some((t) => /Showroom/i.test(t)));
+  assert.ok(evalRes.tactics_detected.some((t) => /Financing/i.test(t)));
+  assert.ok(evalRes.tactics_detected.some((t) => /recon/i.test(t)));
+});
+
 

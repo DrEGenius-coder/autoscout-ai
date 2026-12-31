@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Zap,
   Trophy,
@@ -14,8 +14,13 @@ import {
   RefreshCw,
   Link2,
   Inbox,
+  CalendarClock,
+  Shield,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
+import { DEALER_GAMES_PLAYBOOK, getDealerTimingIntelligence } from '../../lib/negotiation';
 import {
   createGmailDraft,
   fetchNewDealerReplies,
@@ -57,10 +62,12 @@ export default function NegotiationArenaView({
   const [syncingThreadId, setSyncingThreadId] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState('');
   const [freshCounterIds, setFreshCounterIds] = useState({});
+  const [playbookOpen, setPlaybookOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [executingOutreach, setExecutingOutreach] = useState(false);
   const [outreachBanner, setOutreachBanner] = useState(null);
   const autoSyncedRef = useRef(false);
+  const timing = useMemo(() => getDealerTimingIntelligence(), []);
 
   useEffect(() => {
     setGmailAuthed(hasValidAccessToken());
@@ -498,6 +505,103 @@ export default function NegotiationArenaView({
           </button>
         </div>
       </div>
+
+      {/* Live Calendar Timing Leverage Strip + Dealer-Beating Playbook Toggle */}
+      <div
+        className={`timing-leverage-bar ${
+          timing.is_year_end || timing.is_quarter_end || timing.is_month_end ? 'peak' : ''
+        }`}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
+          <CalendarClock size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+          <div style={{ fontSize: 13 }}>
+            <strong>{timing.window_label}</strong>{' '}
+            <span className="badge badge-green mono" style={{ marginLeft: 4 }}>
+              Leverage {timing.leverage_score}/100
+            </span>
+            <span style={{ color: 'var(--ink-secondary)', marginLeft: 8 }}>
+              {timing.days_left_in_month}d to Month-End · {timing.days_left_in_quarter}d to
+              Quarter-End
+            </span>
+          </div>
+        </div>
+        <button
+          id="btn-toggle-dealer-playbook"
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => setPlaybookOpen((v) => !v)}
+        >
+          <Shield size={13} />
+          Dealer-Beating Playbook ({DEALER_GAMES_PLAYBOOK.length})
+          {playbookOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+        </button>
+      </div>
+
+      {playbookOpen && (
+        <div className="panel" style={{ marginBottom: 18 }}>
+          <div className="panel-header">
+            <h2 className="panel-title">
+              <Shield size={15} /> Beat Dealer Games &amp; Quota Timing Playbook
+            </h2>
+            <span className="badge badge-green">Auto-Applied to All Drafted Offers</span>
+          </div>
+          <div className="panel-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="inline-note" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <strong style={{ color: 'var(--accent)' }}>
+                Current Timing Edge ({timing.window_label}):
+              </strong>
+              {timing.pro_tips.map((tip, i) => (
+                <div key={i} style={{ fontSize: 12.5 }}>
+                  • {tip}
+                </div>
+              ))}
+            </div>
+
+            <div className="playbook-grid">
+              {DEALER_GAMES_PLAYBOOK.map((game) => {
+                const targetStr = activeThreads[0]?.target_otd
+                  ? fmtMoney(activeThreads[0].target_otd)
+                  : 'my target OTD';
+                const vehStr = activeThreads[0]?.vehicle_label || 'vehicle';
+                const script = game.buildScript(targetStr, vehStr);
+                const copyId = `playbook-${game.id}`;
+                return (
+                  <div key={game.id} className="playbook-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <h4>{game.title}</h4>
+                      <span className="badge badge-neutral">{game.category}</span>
+                    </div>
+                    <p className="playbook-detail">
+                      <strong>Why they do it:</strong> {game.dealer_motive}
+                    </p>
+                    <p className="playbook-detail">
+                      <strong>Your counter:</strong> {game.counter_move}
+                    </p>
+                    <div className="playbook-script">&ldquo;{script}&rdquo;</div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => copyMessage(copyId, script)}
+                      >
+                        {copiedKey === copyId ? (
+                          <>
+                            <Check size={12} /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={12} /> Copy Counter-Script
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {outreachBanner && (
         <div role="alert" className={`alert-banner ${outreachBanner.type}`}>
