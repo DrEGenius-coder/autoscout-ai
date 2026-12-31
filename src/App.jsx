@@ -7,7 +7,7 @@ import {
   Scale,
   Calculator,
   ClipboardCheck,
-  KeyRound,
+  Mail,
   LogOut,
   ExternalLink,
 } from 'lucide-react';
@@ -18,7 +18,12 @@ import {
   signInWithGoogle,
   signOutUser,
 } from './firebase';
-import { clearAccessToken, resolveGoogleClientId } from './services/googleAuth';
+import {
+  clearAccessToken,
+  hasValidAccessToken,
+  resolveGoogleClientId,
+  subscribeGmailAuth,
+} from './services/googleAuth';
 import {
   addChatMessageDoc,
   clearAllVehiclesDocs,
@@ -69,6 +74,7 @@ export default function App() {
   const [comparison, setComparison] = useState(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [gmailConnected, setGmailConnected] = useState(hasValidAccessToken());
   const [runtimeConfig, setRuntimeConfig] = useState({
     geminiApiKey: '',
     geminiModel: 'gemini-2.5-flash',
@@ -77,6 +83,11 @@ export default function App() {
     twilioToken: '',
     twilioFrom: '',
   });
+
+  useEffect(() => {
+    setGmailConnected(hasValidAccessToken());
+    return subscribeGmailAuth(setGmailConnected);
+  }, []);
 
   useEffect(() => {
     let unsubWorkspace = null;
@@ -556,9 +567,9 @@ export default function App() {
               className="status-btn"
               onClick={() => setSettingsOpen(true)}
             >
-              <span className={`status-dot ${runtimeConfig.geminiApiKey ? 'connected' : ''}`} />
-              <KeyRound size={14} />
-              <span>AI &amp; Outreach</span>
+              <span className={`status-dot ${gmailConnected ? 'connected' : ''}`} />
+              <Mail size={14} />
+              <span>{gmailConnected ? 'Gmail Connected' : 'Connect Gmail'}</span>
             </button>
 
             {authReady &&

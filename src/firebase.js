@@ -2,7 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { clearAccessToken } from './services/googleAuth';
+import { clearAccessToken, SCOPES, setAccessToken } from './services/googleAuth';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -64,8 +64,13 @@ export async function signInWithGoogle() {
     return null;
   }
   const provider = new GoogleAuthProvider();
+  SCOPES.forEach((scope) => provider.addScope(scope));
   provider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, provider);
+  const cred = GoogleAuthProvider.credentialFromResult(result);
+  if (cred?.accessToken) {
+    setAccessToken(cred.accessToken);
+  }
   return result.user;
 }
 

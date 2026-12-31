@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Zap,
   Trophy,
@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
 import { createGmailDraft, sendGmailMessage } from '../services/gmailOutreach';
-import { getAccessToken, hasValidAccessToken } from '../services/googleAuth';
+import { getAccessToken, hasValidAccessToken, subscribeGmailAuth } from '../services/googleAuth';
 import ConfirmActionModal from './ConfirmActionModal';
 import GoogleAuthorizeButton from './GoogleAuthorizeButton';
 
@@ -58,6 +58,11 @@ export default function NegotiationArenaView({
   const [pendingAction, setPendingAction] = useState(null);
   const [executingOutreach, setExecutingOutreach] = useState(false);
   const [outreachBanner, setOutreachBanner] = useState(null);
+
+  useEffect(() => {
+    setGmailAuthed(hasValidAccessToken());
+    return subscribeGmailAuth(setGmailAuthed);
+  }, []);
 
   async function handleRunAutonomous() {
     setRunning(true);
@@ -276,32 +281,34 @@ export default function NegotiationArenaView({
         </div>
       </div>
 
-      {/* Outreach Authorization Bar */}
+      {/* 1-Click Gmail Google OAuth Bar */}
       <div className="alert-banner info">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <Mail size={16} />
           <span>
-            <strong>Real Dealer Outreach:</strong>{' '}
+            <strong>Gmail Outreach:</strong>{' '}
             {gmailAuthed
-              ? 'Gmail is authorized for creating drafts and sending dealer emails.'
-              : 'Authorize Gmail to create drafts or send negotiation emails directly from your inbox.'}
+              ? 'Connected with your Google Account — ready to save drafts or send dealer emails.'
+              : 'Connect your Gmail with normal Google sign-in (no API key needed) to save drafts or send offers.'}
           </span>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          {!gmailAuthed && (
+          {!gmailAuthed ? (
             <GoogleAuthorizeButton
               id="btn-auth-gmail-bar"
-              label="Authorize Gmail"
+              label="Connect Gmail with Google"
               onClick={handleAuthorizeGmailInline}
             />
+          ) : (
+            <span className="badge badge-green">Gmail Connected</span>
           )}
           <button
             id="btn-open-outreach-settings"
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-ghost btn-sm"
             onClick={onOpenSettings}
           >
-            Configure Gmail / Twilio SMS
+            Settings
           </button>
         </div>
       </div>

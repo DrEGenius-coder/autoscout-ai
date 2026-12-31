@@ -20,6 +20,23 @@ let tokenExpiryTime = null;
 let pendingResolve = null;
 let pendingReject = null;
 let runtimeClientIdOverride = '';
+const authListeners = new Set();
+
+function notifyAuthListeners() {
+  const authed = hasValidAccessToken();
+  authListeners.forEach((fn) => {
+    try {
+      fn(authed);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeGmailAuth(listener) {
+  authListeners.add(listener);
+  return () => authListeners.delete(listener);
+}
 
 export function setRuntimeGoogleClientId(id) {
   const cleaned = String(id || '').trim();
@@ -39,8 +56,10 @@ export function resolveGoogleClientId() {
 }
 
 export function setAccessToken(token, expiresInSeconds = DEFAULT_EXPIRY_S) {
+  if (!token) return;
   cachedAccessToken = token;
   tokenExpiryTime = Date.now() + (expiresInSeconds - EXPIRY_BUFFER_S) * 1000;
+  notifyAuthListeners();
 }
 
 export function initGoogleAuth(clientId = resolveGoogleClientId()) {
@@ -92,6 +111,7 @@ export function clearAccessToken() {
   pendingResolve = null;
   pendingReject = null;
   inFlightRequest = null;
+  notifyAuthListeners();
   reject?.(new Error('Authentication cleared'));
 }
 
@@ -109,7 +129,7 @@ export async function getAccessToken({ interactive = true, prompt } = {}) {
   if (!authInitialized) initGoogleAuth();
   if (!tokenClient) {
     throw new Error(
-      'Gmail OAuth Client ID is not configured yet. Open Settings to paste your Google OAuth Web Client ID (*.apps.googleusercontent.com).'
+      'Google Sign-In library is still loading. Wait a moment and tap Connect Gmail again.'
     );
   }
   if (inFlightRequest) return inFlightRequest;
