@@ -38,6 +38,7 @@ import {
   PRIVATE_PARTY_FRAUD_SHIELD,
 } from '../../lib/negotiation';
 import {
+  analyzeThreadOutreach,
   createGmailDraft,
   fetchNewDealerReplies,
   getThreadSyncContext,
@@ -66,97 +67,6 @@ function statusLabel(thread) {
   if (thread.status === 'accepted') return 'Deal Won';
   if (thread.status === 'walked_away') return 'Passed';
   return String(thread.status || 'active').replace('_', ' ');
-}
-
-const BOUNCE_HISTORY_RE =
-  /\b(mailer-daemon|address not found|550\s*5\.1\.1|550\s*5\.4\.1|delivery status notification|undeliverable|message not delivered|wasn't delivered to|mailbox unavailable|user unknown|recipient address rejected)\b/i;
-
-const AUTO_ACK_HISTORY_RE =
-  /\b(thank you for (?:contacting|reaching out|your inquiry)|we (?:have )?received your (?:inquiry|message|request)|auto(?:mated|matic) (?:response|reply|message|email)|representative will|specialist will|be in touch shortly|out of (?:the )?office)\b/i;
-
-/** Inspect outreach_log & messages to detect sent count, bounced addresses, CRM auto-acks, and already-sent drafts. */
-function analyzeThreadOutreach(thread, currentEmailRaw = '') {
-  const log = Array.isArray(thread?.outreach_log) ? thread.outreach_log : [];
-  const msgs = Array.isArray(thread?.messages) ? thread.messages : [];
-
-  let sentCount = 0;
-  let lastSentIdx = -1;
-  let lastSentEntry = null;
-  let lastBounceIdx = -1;
-
-  for (let i = 0; i < log.length; i += 1) {
-    const e = log[i];
-    if (
-      (e?.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
-      e?.channel === 'webform'
-    ) {
-      sentCount += 1;
-      lastSentIdx = i;
-      lastSentEntry = e;
-    } else if (e?.action === 'bounced') {
-      lastBounceIdx = i;
-    }
-  }
-
-  const lastSentEmail = String(
-    lastSentEntry?.channel === 'gmail' ? lastSentEntry.recipient || '' : ''
-  )
-    .trim()
-    .toLowerCase();
-  const currentEmailLow = String(currentEmailRaw || thread?.dealer_email || '')
-    .trim()
-    .toLowerCase();
-  const emailChangedSinceSend = Boolean(
-    lastSentEmail && currentEmailLow && currentEmailLow !== lastSentEmail
-  );
-
-  const dealerMsgs = msgs.filter((m) => m?.sender === 'dealer');
-  const lastDealerMsg = dealerMsgs[dealerMsgs.length - 1] || null;
-  const lastDealerContent = String(lastDealerMsg?.content || '');
-
-  const hasLoggedBounce = lastBounceIdx >= 0 && lastBounceIdx >= lastSentIdx && !emailChangedSinceSend;
-  const hasHistoryBounce = Boolean(
-    lastDealerMsg && BOUNCE_HISTORY_RE.test(lastDealerContent) && !emailChangedSinceSend
-  );
-  const isBounced = hasLoggedBounce || hasHistoryBounce;
-
-  const hasAutoAckOnly =
-    lastSentIdx >= 0 &&
-    log.some((e, idx) => idx > lastSentIdx && e?.action === 'auto_reply_ignored') &&
-    !log.some((e, idx) => idx > lastSentIdx && e?.action === 'reply_synced');
-
-  const hasRealPriceInLastDealer = /\$\s*(?:[1-9]\d,\d{3}|[1-9]\d{4})\b/.test(lastDealerContent);
-  const looksLikeAutoAckHistory = Boolean(
-    thread?.status === 'countered' &&
-      !isBounced &&
-      lastDealerMsg &&
-      !hasRealPriceInLastDealer &&
-      AUTO_ACK_HISTORY_RE.test(lastDealerContent)
-  );
-
-  const agentMsgs = msgs.filter((m) => m?.sender === 'agent');
-  const latestAgent = agentMsgs[agentMsgs.length - 1] || null;
-  const lastAgentMs = latestAgent?.timestamp ? Date.parse(latestAgent.timestamp) : 0;
-  const lastSentMs = lastSentEntry?.timestamp ? Date.parse(lastSentEntry.timestamp) : 0;
-  const alreadySentCurrentDraft = Boolean(
-    thread?.status === 'drafting' &&
-      sentCount > 0 &&
-      !isBounced &&
-      !emailChangedSinceSend &&
-      Number.isFinite(lastSentMs) &&
-      lastSentMs > 0 &&
-      (!Number.isFinite(lastAgentMs) || lastSentMs >= lastAgentMs)
-  );
-
-  return {
-    sentCount,
-    lastSentEmail,
-    emailChangedSinceSend,
-    isBounced,
-    hasAutoAckOnly,
-    looksLikeAutoAckHistory,
-    alreadySentCurrentDraft,
-  };
 }
 
 /** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail or Web-Form entry. */
@@ -365,25 +275,32 @@ export default function NegotiationArenaView({
 
       let currentDoc = thread;
       let importedCount = 0;
+      let relevantBounceCount = 0;
+      const currentEmailLow = emailOverride.toLowerCase();
 
       // Record delivery bounces cleanly (never send them to counter-offer evaluator)
       for (const b of bounces) {
+        const bouncedAddr = String(b.bouncedEmail || '').trim().toLowerCase();
+        const affectsCurrentEmail =
+          !bouncedAddr || !currentEmailLow || bouncedAddr === currentEmailLow;
+        if (affectsCurrentEmail) relevantBounceCount += 1;
         currentDoc = await onRecordOutreach(
           currentDoc,
           {
             channel: 'gmail',
             action: 'bounced',
-            recipient: emailOverride || b.from || thread.dealer_email || thread.dealer_name,
+            bounced_email: bouncedAddr,
+            recipient: bouncedAddr || emailOverride || b.from || thread.dealer_email || thread.dealer_name,
             id: b.gmailMessageId,
             gmail_message_id: b.gmailMessageId,
             threadId: b.threadId || threadId,
             subject: b.subject,
             timestamp: new Date().toISOString(),
           },
-          { status: 'drafting' }
+          affectsCurrentEmail ? { status: 'drafting' } : {}
         );
       }
-      if (bounces.length > 0) {
+      if (relevantBounceCount > 0) {
         setRecentlySentIds((prev) => {
           if (!prev[thread.id]) return prev;
           const next = { ...prev };
@@ -432,7 +349,7 @@ export default function NegotiationArenaView({
 
       return {
         importedCount,
-        bounceCount: bounces.length,
+        bounceCount: relevantBounceCount,
         autoReplyCount: autoReplies.length,
         checked,
         threadId,
@@ -668,9 +585,13 @@ export default function NegotiationArenaView({
     const email = getThreadEmail(thread);
     const phone = (dealerPhones[thread.id] ?? thread.dealer_phone ?? '').trim();
     const ctx = getThreadSyncContext(thread);
+    const outreachState = getThreadOutreachState(thread);
+    const startFreshThread = outreachState.emailChangedSinceSend;
+    const effectiveThreadId = startFreshThread ? '' : ctx.threadId;
+    const effectiveInReplyTo = startFreshThread ? '' : ctx.lastRfcMessageId;
     const isReverseBid = latest.action === 'reverse_bid_invite';
     const subject =
-      ctx.lastSubject ||
+      (!startFreshThread && ctx.lastSubject) ||
       (isReverseBid
         ? `24-Hour OTD Bid Request — ${thread.vehicle_label}`
         : `Out-The-Door Offer — ${thread.vehicle_label}`);
@@ -684,15 +605,15 @@ export default function NegotiationArenaView({
       return;
     }
 
-    const isInThread = Boolean(ctx.threadId);
+    const isInThread = Boolean(effectiveThreadId);
     setPendingAction({
       channel,
       thread,
       target: channel === 'sms_twilio' ? phone : email,
       subject: channel === 'sms_twilio' ? '' : subject,
       body: latest.content,
-      threadId: ctx.threadId,
-      inReplyTo: ctx.lastRfcMessageId,
+      threadId: effectiveThreadId,
+      inReplyTo: effectiveInReplyTo,
       itemCount: 1,
       title:
         channel === 'gmail_send'
@@ -728,9 +649,11 @@ export default function NegotiationArenaView({
       const latest = getLatestAgentMessage(thread);
       const target = getThreadEmail(thread);
       const ctx = getThreadSyncContext(thread);
+      const outreachState = getThreadOutreachState(thread);
+      const startFreshThread = outreachState.emailChangedSinceSend;
       const isReverseBid = latest?.action === 'reverse_bid_invite';
       const subject =
-        ctx.lastSubject ||
+        (!startFreshThread && ctx.lastSubject) ||
         (isReverseBid
           ? `24-Hour OTD Bid Request — ${thread.vehicle_label}`
           : `Out-The-Door Offer — ${thread.vehicle_label}`);
@@ -740,8 +663,8 @@ export default function NegotiationArenaView({
         target,
         subject,
         body: latest.content,
-        threadId: ctx.threadId,
-        inReplyTo: ctx.lastRfcMessageId,
+        threadId: startFreshThread ? '' : ctx.threadId,
+        inReplyTo: startFreshThread ? '' : ctx.lastRfcMessageId,
         offerLabel: offerOtd ? `${fmtMoney(offerOtd)} OTD` : 'Tailored Bid',
       };
     });
@@ -1693,7 +1616,7 @@ export default function NegotiationArenaView({
                           {outreachState.isBounced ? (
                             <span style={{ color: 'var(--danger)', fontWeight: 600 }}>
                               {' '}
-                              · Address bounced — try another email or Web Form
+                              · {outreachState.bouncedEmail || 'Address'} bounced — try another email or Web Form
                             </span>
                           ) : isAutoAck ? (
                             ' · CRM auto-receipt ignored (awaiting real bid)'

@@ -475,7 +475,12 @@ test('TCO model-specific lookup produces higher maintenance & insurance for BMW 
   assert.ok(bmw.tco.breakdown.insurance > corolla.tco.breakdown.insurance);
 });
 
-import { classifyIncomingGmailMessage, extractEmailAddress } from '../src/services/gmailOutreach.js';
+import {
+  classifyIncomingGmailMessage,
+  extractEmailAddress,
+  extractBouncedEmail,
+  analyzeThreadOutreach,
+} from '../src/services/gmailOutreach.js';
 import {
   fingerprintDealerPlatform,
   resolveVerifiedAutoGroup,
@@ -483,14 +488,17 @@ import {
 } from '../lib/dealerHarvester.js';
 
 test('classifyIncomingGmailMessage separates bounces and CRM auto-acks from real dealer bids', () => {
+  const bounceBody =
+    "Address not found: Your message wasn't delivered to sales@bmwofsouthatlanta.com because the address couldn't be found. 554 5.7.1 Recipient address rejected: user sales@bmwofsouthatlanta.com does not exist.";
   assert.equal(
     classifyIncomingGmailMessage({
       from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>',
       subject: 'Delivery Status Notification (Failure)',
-      body: "Address not found: Your message wasn't delivered to sales@bmwofsouthatlanta.com because the address couldn't be found. 554 5.7.1 Recipient address rejected: user does not exist.",
+      body: bounceBody,
     }),
     'bounce'
   );
+  assert.equal(extractBouncedEmail(bounceBody), 'sales@bmwofsouthatlanta.com');
 
   assert.equal(
     classifyIncomingGmailMessage({
@@ -515,6 +523,63 @@ test('classifyIncomingGmailMessage separates bounces and CRM auto-acks from real
     extractEmailAddress('Darryl Jefferson <DJefferson@SonsAutoGroup.com>'),
     'djefferson@sonsautogroup.com'
   );
+});
+
+test('analyzeThreadOutreach never false-triggers Email Bounced on a new address due to an older address bounce', () => {
+  const oldBounceThread = {
+    status: 'active',
+    dealer_email: 'sonsinfo@sonsautogroup.com',
+    messages: [
+      {
+        round: 1,
+        sender: 'agent',
+        content: '24h reverse bid invite',
+        timestamp: '2026-12-30T20:00:00.000Z',
+      },
+      {
+        round: 1,
+        sender: 'dealer',
+        content:
+          "Address not found: Your message wasn't delivered to sales@bmwofsouthatlanta.com. 554 5.7.1 user sales@bmwofsouthatlanta.com does not exist",
+        timestamp: '2026-12-30T20:01:00.000Z',
+      },
+    ],
+    outreach_log: [
+      {
+        channel: 'gmail',
+        action: 'sent_email',
+        recipient: 'sales@bmwofsouthatlanta.com',
+        timestamp: '2026-12-30T20:00:30.000Z',
+      },
+      {
+        channel: 'gmail',
+        action: 'sent_email',
+        recipient: 'sonsinfo@sonsautogroup.com',
+        timestamp: '2026-12-30T21:24:00.000Z',
+      },
+    ],
+  };
+
+  // Sent to new email after old sales@ bounced -> MUST NOT false-trigger isBounced!
+  const stAfterNewSend = analyzeThreadOutreach(oldBounceThread, 'sonsinfo@sonsautogroup.com');
+  assert.equal(stAfterNewSend.isBounced, false);
+  assert.equal(stAfterNewSend.sentCount, 2);
+
+  // If the new email itself actually bounces later, THEN isBounced must be true
+  const realNewBounce = {
+    ...oldBounceThread,
+    outreach_log: [
+      ...oldBounceThread.outreach_log,
+      {
+        channel: 'gmail',
+        action: 'bounced',
+        bounced_email: 'sonsinfo@sonsautogroup.com',
+        recipient: 'sonsinfo@sonsautogroup.com',
+        timestamp: '2026-12-30T21:24:15.000Z',
+      },
+    ],
+  };
+  assert.equal(analyzeThreadOutreach(realNewBounce, 'sonsinfo@sonsautogroup.com').isBounced, true);
 });
 
 test('dealerHarvester fingerprints CMS platforms from robots.txt, parses JSON-LD contacts, and resolves verified auto groups', () => {

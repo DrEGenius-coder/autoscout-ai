@@ -250,6 +250,170 @@ export function classifyIncomingGmailMessage({ from = '', subject = '', body = '
   return 'dealer_reply';
 }
 
+/** Extract the actual recipient email that bounced from a Mailer-Daemon / NDR body. */
+export function extractBouncedEmail(body = '', userEmail = '') {
+  const text = String(body || '');
+  const userLow = String(userEmail || '').trim().toLowerCase();
+  const specificPatterns = [
+    /(?:wasn't|not)\s+delivered\s+to\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+    /user\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\s+does\s+not\s+exist/i,
+    /recipient\s+address\s+rejected[^a-zA-Z0-9@]{0,20}([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+    /Final-Recipient:\s*rfc822;\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+  ];
+  for (const re of specificPatterns) {
+    const m = text.match(re);
+    if (m?.[1]) {
+      const candidate = m[1].trim().toLowerCase();
+      if (candidate && candidate !== userLow && !BOUNCE_FROM_RE.test(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  const allEmails = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+  for (const raw of allEmails) {
+    const candidate = raw.trim().toLowerCase();
+    if (candidate && candidate !== userLow && !BOUNCE_FROM_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+const BOUNCE_HISTORY_RE =
+  /\b(mailer-daemon|address not found|550\s*5\.1\.1|550\s*5\.4\.1|554\s*5\.7\.1|does not exist|delivery status notification|undeliverable|message not delivered|wasn't delivered to|mailbox unavailable|user unknown|recipient address rejected)\b/i;
+
+const AUTO_ACK_HISTORY_RE =
+  /\b(thank you for (?:contacting|reaching out|your inquiry)|we (?:have )?received your (?:inquiry|message|request)|auto(?:mated|matic) (?:response|reply|message|email)|representative will|specialist will|be in touch shortly|out of (?:the )?office)\b/i;
+
+/**
+ * Inspect a negotiation thread's outreach_log & messages to determine:
+ * - sentCount, lastSentEmail, emailChangedSinceSend
+ * - isBounced (strictly scoped to the CURRENT email & latest send — never false-triggers on an older address!)
+ * - bouncedEmail (exact address that bounced, if known)
+ * - hasAutoAckOnly, looksLikeAutoAckHistory, alreadySentCurrentDraft
+ */
+export function analyzeThreadOutreach(thread, currentEmailRaw = '') {
+  const log = Array.isArray(thread?.outreach_log) ? thread.outreach_log : [];
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : [];
+
+  let sentCount = 0;
+  let lastSentIdx = -1;
+  let lastSentEntry = null;
+  let lastBounceIdx = -1;
+  let lastBounceEntry = null;
+
+  for (let i = 0; i < log.length; i += 1) {
+    const e = log[i];
+    if (
+      (e?.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
+      e?.channel === 'webform'
+    ) {
+      sentCount += 1;
+      lastSentIdx = i;
+      lastSentEntry = e;
+    } else if (e?.action === 'bounced') {
+      lastBounceIdx = i;
+      lastBounceEntry = e;
+    }
+  }
+
+  const lastSentEmail = String(
+    lastSentEntry?.channel === 'gmail' ? lastSentEntry.recipient || '' : ''
+  )
+    .trim()
+    .toLowerCase();
+  const currentEmailLow = String(currentEmailRaw || thread?.dealer_email || '')
+    .trim()
+    .toLowerCase();
+  const emailChangedSinceSend = Boolean(
+    lastSentEmail && currentEmailLow && currentEmailLow !== lastSentEmail
+  );
+
+  const lastSentMs = lastSentEntry?.timestamp ? Date.parse(lastSentEntry.timestamp) : 0;
+
+  // Logged bounce only applies if it happened at/after our latest send AND matches the current email
+  const lastBounceEmail = extractEmailAddress(
+    lastBounceEntry?.bounced_email || lastBounceEntry?.recipient || ''
+  );
+  const loggedBounceMatchesCurrent =
+    !lastBounceEmail || !currentEmailLow || lastBounceEmail === currentEmailLow;
+  const hasLoggedBounce = Boolean(
+    lastBounceIdx >= 0 &&
+      lastBounceIdx >= lastSentIdx &&
+      !emailChangedSinceSend &&
+      loggedBounceMatchesCurrent
+  );
+
+  // Historical bounce inside thread.messages ONLY applies if it arrived at/after latest send
+  // AND doesn't belong to a different (old) email address!
+  const dealerMsgs = msgs.filter((m) => m?.sender === 'dealer');
+  const lastDealerMsg = dealerMsgs[dealerMsgs.length - 1] || null;
+  const lastDealerContent = String(lastDealerMsg?.content || '');
+  const lastDealerMs = lastDealerMsg?.timestamp ? Date.parse(lastDealerMsg.timestamp) : 0;
+  const historyBouncedEmail = BOUNCE_HISTORY_RE.test(lastDealerContent)
+    ? extractBouncedEmail(lastDealerContent)
+    : '';
+  const historyBounceTargetsOther = Boolean(
+    currentEmailLow && historyBouncedEmail && historyBouncedEmail !== currentEmailLow
+  );
+  const historyBounceIsCurrent =
+    !Number.isFinite(lastSentMs) ||
+    lastSentMs <= 0 ||
+    !Number.isFinite(lastDealerMs) ||
+    lastDealerMs <= 0 ||
+    lastDealerMs >= lastSentMs - 5000;
+
+  const hasHistoryBounce = Boolean(
+    lastDealerMsg &&
+      BOUNCE_HISTORY_RE.test(lastDealerContent) &&
+      !emailChangedSinceSend &&
+      historyBounceIsCurrent &&
+      !historyBounceTargetsOther
+  );
+
+  const isBounced = hasLoggedBounce || hasHistoryBounce;
+  const bouncedEmail = isBounced ? lastBounceEmail || historyBouncedEmail || currentEmailLow : '';
+
+  const hasAutoAckOnly =
+    lastSentIdx >= 0 &&
+    log.some((e, idx) => idx > lastSentIdx && e?.action === 'auto_reply_ignored') &&
+    !log.some((e, idx) => idx > lastSentIdx && e?.action === 'reply_synced');
+
+  const hasRealPriceInLastDealer = /\$\s*(?:[1-9]\d,\d{3}|[1-9]\d{4})\b/.test(lastDealerContent);
+  const looksLikeAutoAckHistory = Boolean(
+    thread?.status === 'countered' &&
+      !isBounced &&
+      lastDealerMsg &&
+      historyBounceIsCurrent &&
+      !hasRealPriceInLastDealer &&
+      AUTO_ACK_HISTORY_RE.test(lastDealerContent)
+  );
+
+  const agentMsgs = msgs.filter((m) => m?.sender === 'agent');
+  const latestAgent = agentMsgs[agentMsgs.length - 1] || null;
+  const lastAgentMs = latestAgent?.timestamp ? Date.parse(latestAgent.timestamp) : 0;
+  const alreadySentCurrentDraft = Boolean(
+    thread?.status === 'drafting' &&
+      sentCount > 0 &&
+      !isBounced &&
+      !emailChangedSinceSend &&
+      Number.isFinite(lastSentMs) &&
+      lastSentMs > 0 &&
+      (!Number.isFinite(lastAgentMs) || lastSentMs >= lastAgentMs)
+  );
+
+  return {
+    sentCount,
+    lastSentEmail,
+    emailChangedSinceSend,
+    isBounced,
+    bouncedEmail,
+    hasAutoAckOnly,
+    looksLikeAutoAckHistory,
+    alreadySentCurrentDraft,
+  };
+}
+
 /**
  * Fetch any unread/unimported dealer replies from Gmail for a negotiation thread.
  * Looks up by saved Gmail threadId first, or discovers a matching thread by dealer_email or webform dealer/model match.
@@ -374,7 +538,10 @@ export async function fetchNewDealerReplies({
       headers,
     });
     if (kind === 'bounce') {
-      bounces.push(item);
+      bounces.push({
+        ...item,
+        bouncedEmail: extractBouncedEmail(rawBody || cleanedBody, userLow),
+      });
     } else if (kind === 'auto_reply') {
       autoReplies.push(item);
     } else {
