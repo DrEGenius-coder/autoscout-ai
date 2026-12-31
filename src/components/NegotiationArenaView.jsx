@@ -23,9 +23,15 @@ import {
   ExternalLink,
   SlidersHorizontal,
   Flame,
+  Globe,
+  ShieldCheck,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
-import { DEALER_GAMES_PLAYBOOK, getDealerTimingIntelligence } from '../../lib/negotiation';
+import {
+  DEALER_GAMES_PLAYBOOK,
+  getDealerTimingIntelligence,
+  PRIVATE_PARTY_FRAUD_SHIELD,
+} from '../../lib/negotiation';
 import {
   createGmailDraft,
   fetchNewDealerReplies,
@@ -34,6 +40,7 @@ import {
 } from '../services/gmailOutreach';
 import { getAccessToken, hasValidAccessToken, subscribeGmailAuth } from '../services/googleAuth';
 import ConfirmActionModal from './ConfirmActionModal';
+import WebFormAssistModal from './WebFormAssistModal';
 import GoogleAuthorizeButton from './GoogleAuthorizeButton';
 
 function statusBadge(thread) {
@@ -54,11 +61,14 @@ function statusLabel(thread) {
   return String(thread.status || 'active').replace('_', ' ');
 }
 
-/** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail entry. */
+/** Compute remaining Bumble 24h Reverse-Bid match countdown from last sent Gmail or Web-Form entry. */
 function getBidCountdown(thread) {
   if (thread.mode === 'autonomous_sim' || thread.status !== 'active') return null;
   const sentEntries = (thread.outreach_log || []).filter(
-    (e) => e.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread') && e.timestamp
+    (e) =>
+      ((e.channel === 'gmail' && (e.action === 'sent_email' || e.action === 'replied_in_thread')) ||
+        e.channel === 'webform') &&
+      e.timestamp
   );
   if (!sentEntries.length) return null;
   const lastSentMs = Date.parse(sentEntries[sentEntries.length - 1].timestamp);
@@ -110,9 +120,12 @@ export default function NegotiationArenaView({
   const [harvestMeta, setHarvestMeta] = useState({});
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [playbookOpen, setPlaybookOpen] = useState(false);
+  const [fraudShieldOpen, setFraudShieldOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [expandedCardIds, setExpandedCardIds] = useState({});
   const [showAllCards, setShowAllCards] = useState(false);
+  const [webFormModal, setWebFormModal] = useState(null);
+  const [savingWebForm, setSavingWebForm] = useState(false);
   const [stagingBeatLeader, setStagingBeatLeader] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
   const [executingOutreach, setExecutingOutreach] = useState(false);
@@ -720,9 +733,74 @@ export default function NegotiationArenaView({
     }
   }
 
+  function isThreadNoHaggle(t) {
+    return (
+      Boolean(harvestMeta[t.id]?.no_haggle) ||
+      /\b(carvana|carmax|echopark|driveway)\b/i.test(t.dealer_name || '')
+    );
+  }
+
+  function getVehicleForThread(t) {
+    return (vehicles || []).find((v) => v.id === t.vehicle_id) || null;
+  }
+
+  function isThreadCraigslist(t) {
+    const veh = getVehicleForThread(t);
+    return (
+      harvestMeta[t.id]?.channel_hint === 'craigslist' ||
+      /craigslist\.org/i.test(veh?.listing_url || '') ||
+      /^(local listing|private seller)\s*\(/i.test(t.dealer_name || '')
+    );
+  }
+
+  function isThreadPrivate(t) {
+    const veh = getVehicleForThread(t);
+    return (
+      String(veh?.seller_type || '').toLowerCase() === 'private' ||
+      /^private seller\s*\(/i.test(t.dealer_name || '')
+    );
+  }
+
+  async function handleMarkWebFormSent({ thread, contactUrl, subject, isCraigslist }) {
+    setSavingWebForm(true);
+    setOutreachBanner(null);
+    try {
+      await onRecordOutreach(
+        thread,
+        {
+          channel: 'webform',
+          action: isCraigslist ? 'submitted_craigslist' : 'submitted_webform',
+          recipient: contactUrl || thread.dealer_name,
+          subject: subject || `24-Hour OTD Bid Request — ${thread.vehicle_label}`,
+          timestamp: new Date().toISOString(),
+        },
+        {
+          ...(thread.status === 'drafting' || thread.status === 'countered'
+            ? { status: 'active' }
+            : {}),
+        }
+      );
+      setWebFormModal(null);
+      setOutreachBanner({
+        type: 'success',
+        text: `Marked ${thread.dealer_name} as sent via ${
+          isCraigslist ? 'Craigslist' : 'Web Form'
+        } — 24h clock started and Gmail Sync will watch for their reply!`,
+      });
+    } catch (err) {
+      setOutreachBanner({ type: 'error', text: err.message });
+    } finally {
+      setSavingWebForm(false);
+    }
+  }
+
   const hasSimulatedThreads = activeThreads.some((t) => t.mode === 'autonomous_sim');
-  const readyWithEmail = activeThreads.filter((t) => isReadyToSend(t) && Boolean(getThreadEmail(t)));
-  const needsEmailThreads = activeThreads.filter((t) => isReadyToSend(t) && !getThreadEmail(t));
+  const readyWithEmail = activeThreads.filter(
+    (t) => !isThreadNoHaggle(t) && isReadyToSend(t) && Boolean(getThreadEmail(t))
+  );
+  const needsEmailThreads = activeThreads.filter(
+    (t) => !isThreadNoHaggle(t) && isReadyToSend(t) && !getThreadEmail(t)
+  );
   const awaitingThreads = activeThreads.filter(
     (t) => t.mode !== 'autonomous_sim' && t.status === 'active' && !freshCounterIds[t.id]
   );
@@ -920,16 +998,28 @@ export default function NegotiationArenaView({
                 </button>
               </div>
 
-              <button
-                id="btn-toggle-dealer-playbook"
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setPlaybookOpen((v) => !v)}
-              >
-                <Shield size={13} />
-                Dealer Playbook ({DEALER_GAMES_PLAYBOOK.length})
-                {playbookOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-              </button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  id="btn-toggle-dealer-playbook"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setPlaybookOpen((v) => !v)}
+                >
+                  <Shield size={13} />
+                  Dealer Playbook ({DEALER_GAMES_PLAYBOOK.length})
+                  {playbookOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+                <button
+                  id="btn-toggle-fraud-shield"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setFraudShieldOpen((v) => !v)}
+                >
+                  <ShieldCheck size={13} />
+                  Private-Party Fraud Shield ({PRIVATE_PARTY_FRAUD_SHIELD.length})
+                  {fraudShieldOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              </div>
             </div>
 
             <div className="inline-note" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -941,6 +1031,20 @@ export default function NegotiationArenaView({
                 Quarter-End
               </span>
             </div>
+
+            {fraudShieldOpen && (
+              <div className="playbook-grid">
+                {PRIVATE_PARTY_FRAUD_SHIELD.map((item) => (
+                  <div key={item.id} className="playbook-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <h4>{item.title}</h4>
+                      <span className="badge badge-red">{item.risk}</span>
+                    </div>
+                    <p className="playbook-detail">{item.rule}</p>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {playbookOpen && (
               <div className="playbook-grid">
@@ -1244,10 +1348,15 @@ export default function NegotiationArenaView({
                   const trimmedEmail = rowEmail.trim();
                   const ready = isReadyToSend(thread);
                   const hMeta = harvestMeta[thread.id];
+                  const veh = getVehicleForThread(thread);
                   const countdown = getBidCountdown(thread);
                   const isExpanded = Boolean(showAllCards || expandedCardIds[thread.id]);
                   const latestAgent = getLatestAgentMessage(thread);
-                  const isNoHaggle = Boolean(hMeta?.no_haggle) || /\b(carvana|carmax)\b/i.test(thread.dealer_name || '');
+                  const isNoHaggle = isThreadNoHaggle(thread);
+                  const isCl = isThreadCraigslist(thread);
+                  const isPrivate = isThreadPrivate(thread);
+                  const contactUrl = hMeta?.contact_url || veh?.listing_url || '';
+                  const rowPhone = (dealerPhones[thread.id] ?? thread.dealer_phone ?? hMeta?.phone ?? '').trim();
 
                   const rowBadgeClass =
                     thread.mode === 'autonomous_sim'
@@ -1266,10 +1375,12 @@ export default function NegotiationArenaView({
                     thread.mode === 'autonomous_sim'
                       ? 'Practice Sim'
                       : isNoHaggle
-                      ? 'No-Haggle'
+                      ? 'Fixed Benchmark'
                       : ready && !trimmedEmail
-                      ? hMeta?.contact_url
-                        ? 'Web Form Only'
+                      ? isCl
+                        ? 'Craigslist Form'
+                        : contactUrl
+                        ? 'Web Form'
                         : 'Needs Email'
                       : ready && trimmedEmail
                       ? 'Ready to Send'
@@ -1280,65 +1391,98 @@ export default function NegotiationArenaView({
                   return (
                     <div key={`tracker-${thread.id}`} className="tracker-row">
                       <div className="tracker-row-dealer">
-                        <strong>{thread.dealer_name}</strong>
+                        <strong>
+                          {thread.dealer_name}
+                          {hMeta?.dealer_rating ? ` · ${hMeta.dealer_rating.toFixed(1)}★` : ''}
+                        </strong>
                         <span>
                           {thread.vehicle_label}
-                          {hMeta?.email_role && trimmedEmail ? ` · ${hMeta.email_role}` : ''}
+                          {isPrivate
+                            ? ' · Private Party (Fraud Shield)'
+                            : hMeta?.email_role && trimmedEmail
+                            ? ` · ${hMeta.email_role}`
+                            : ''}
                         </span>
                       </div>
 
                       <div className="tracker-email-cell">
-                        <input
-                          id={`tracker-email-${thread.id}`}
-                          type="email"
-                          className="input tracker-email-input"
-                          placeholder={
-                            isNoHaggle
-                              ? 'Fixed-price retailer (no email negotiation)'
-                              : harvestingEmails
-                              ? 'Finding dealer email…'
-                              : 'Dealer email (auto-saved)…'
-                          }
-                          value={rowEmail}
-                          onChange={(e) =>
-                            setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
-                          }
-                          onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
-                        />
-                        {!trimmedEmail && (hMeta?.suggested_email || hMeta?.contact_url) && (
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                            {hMeta?.suggested_email && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                style={{ fontSize: 11.5, padding: '3px 8px' }}
-                                onClick={() => {
-                                  setDealerEmails((prev) => ({
-                                    ...prev,
-                                    [thread.id]: hMeta.suggested_email,
-                                  }));
-                                  handleSaveEmailOnBlur(thread, hMeta.suggested_email);
-                                }}
-                              >
-                                <Sparkles size={11} /> Use {hMeta.suggested_email}
-                              </button>
-                            )}
-                            {hMeta?.contact_url && latestAgent && (
+                        {isNoHaggle ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                            <span>No-Haggle · Use as OTD Ceiling</span>
+                            {contactUrl && (
                               <a
-                                href={hMeta.contact_url}
+                                href={contactUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="btn btn-ghost btn-sm"
-                                style={{ fontSize: 11.5, padding: '3px 8px' }}
-                                onClick={() => copyMessage(`form-${thread.id}`, latestAgent.content)}
+                                style={{ fontSize: 11.5, padding: '2px 7px' }}
                               >
-                                <ExternalLink size={11} />
-                                {copiedKey === `form-${thread.id}`
-                                  ? 'Copied! Opening Form…'
-                                  : 'Copy & Open Form'}
+                                <ExternalLink size={11} /> View Listing
                               </a>
                             )}
                           </div>
+                        ) : (
+                          <>
+                            <input
+                              id={`tracker-email-${thread.id}`}
+                              type="email"
+                              className="input tracker-email-input"
+                              placeholder={
+                                isCl
+                                  ? 'Craigslist relay (or use Quick-Send below)…'
+                                  : harvestingEmails
+                                  ? 'Finding dealer email…'
+                                  : 'Dealer email (auto-saved)…'
+                              }
+                              value={rowEmail}
+                              onChange={(e) =>
+                                setDealerEmails((prev) => ({ ...prev, [thread.id]: e.target.value }))
+                              }
+                              onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
+                            />
+                            {!trimmedEmail && (hMeta?.suggested_email || contactUrl || isCl) && (
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                                {hMeta?.suggested_email && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                    onClick={() => {
+                                      setDealerEmails((prev) => ({
+                                        ...prev,
+                                        [thread.id]: hMeta.suggested_email,
+                                      }));
+                                      handleSaveEmailOnBlur(thread, hMeta.suggested_email);
+                                    }}
+                                  >
+                                    <Sparkles size={11} /> Use {hMeta.suggested_email}
+                                  </button>
+                                )}
+                                {latestAgent && (contactUrl || isCl) && (
+                                  <button
+                                    id={`btn-open-webform-${thread.id}`}
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                    onClick={() =>
+                                      setWebFormModal({
+                                        thread,
+                                        contactUrl,
+                                        phone: rowPhone,
+                                        isCraigslist: isCl,
+                                        isPrivateParty: isPrivate,
+                                        messageText: latestAgent.content,
+                                        subject: `24-Hour OTD Bid Request — ${thread.vehicle_label}`,
+                                      })
+                                    }
+                                  >
+                                    <Globe size={11} />
+                                    {isCl ? 'Craigslist Quick-Send' : 'Web-Form Quick-Send'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -1346,8 +1490,8 @@ export default function NegotiationArenaView({
                         <div>
                           <strong>{fmtMoney(thread.current_dealer_otd)}</strong>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--success)' }}>
-                          Target {fmtMoney(thread.target_otd)}
+                        <div style={{ fontSize: 11, color: isNoHaggle ? 'var(--ink-muted)' : 'var(--success)' }}>
+                          {isNoHaggle ? 'Fixed OTD' : `Target ${fmtMoney(thread.target_otd)}`}
                         </div>
                       </div>
 
@@ -1677,6 +1821,21 @@ export default function NegotiationArenaView({
         busyLabel={batchProgress || 'Executing…'}
         onConfirm={confirmOutreach}
         onCancel={() => setPendingAction(null)}
+      />
+
+      <WebFormAssistModal
+        open={Boolean(webFormModal)}
+        thread={webFormModal?.thread || null}
+        contactUrl={webFormModal?.contactUrl || ''}
+        phone={webFormModal?.phone || ''}
+        isCraigslist={Boolean(webFormModal?.isCraigslist)}
+        isPrivateParty={Boolean(webFormModal?.isPrivateParty)}
+        userEmail={userEmail}
+        messageText={webFormModal?.messageText || ''}
+        subject={webFormModal?.subject || ''}
+        busy={savingWebForm}
+        onMarkSent={handleMarkWebFormSent}
+        onClose={() => setWebFormModal(null)}
       />
     </section>
   );

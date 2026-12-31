@@ -418,14 +418,19 @@ export default function App() {
       };
     });
     const res = await api.harvestDealers({ dealers: dealerRequests });
+    const byUrl = new Map();
     const byName = new Map();
     for (const r of res?.results || []) {
+      if (r?.existing_url) byUrl.set(r.existing_url, r);
       if (r?.dealer_name) byName.set(r.dealer_name.toLowerCase(), r);
     }
 
     const metaByThreadId = {};
     for (const thread of targetThreads) {
-      const match = byName.get(String(thread.dealer_name || '').toLowerCase());
+      const veh = vehicles.find((v) => v.id === thread.vehicle_id);
+      const match =
+        (veh?.listing_url && byUrl.get(veh.listing_url)) ||
+        byName.get(String(thread.dealer_name || '').toLowerCase());
       if (!match) continue;
       metaByThreadId[thread.id] = match;
       const nextEmail = thread.dealer_email || match.email || '';

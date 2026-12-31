@@ -674,11 +674,18 @@ export default function ShortlistView({
                       disabled={kickingOff}
                       onClick={async () => {
                         const negotiable = displayedListings.filter(
-                          (l) => !/carvana|carmax/i.test(l.dealer_name || l.source || '')
+                          (l) => !l.is_no_haggle && !/carvana|carmax/i.test(l.dealer_name || l.source || '')
                         );
-                        const pool = negotiable.length > 0 ? negotiable : displayedListings;
+                        const strongRep = negotiable.filter(
+                          (l) => (l.dealer_reputation?.reputation_score ?? 70) >= 65
+                        );
+                        const pool = strongRep.length > 0 ? strongRep : negotiable.length > 0 ? negotiable : displayedListings;
                         const top5 = [...pool]
-                          .sort((a, b) => (b.deal_score || 0) - (a.deal_score || 0))
+                          .sort(
+                            (a, b) =>
+                              (b.deal_score || 0) - (a.deal_score || 0) ||
+                              (b.dealer_reputation?.reputation_score || 0) - (a.dealer_reputation?.reputation_score || 0)
+                          )
                           .slice(0, 5);
                         if (!top5.length) return;
                         setKickingOff(true);
@@ -706,7 +713,7 @@ export default function ShortlistView({
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value)}
                   >
-                    <option value="score">Sort: Best Deal Score</option>
+                    <option value="score">Sort: Best Deal + Reputation</option>
                     <option value="distance">Sort: Closest Distance</option>
                     <option value="price">Sort: Lowest Price</option>
                     <option value="mileage">Sort: Lowest Mileage</option>
@@ -727,6 +734,15 @@ export default function ShortlistView({
                     const guide = getModelGuide(car.make, car.model);
                     const safetyLabel =
                       car.safety_award || (guide.found ? guide.safety_awards?.iihs : '');
+                    const rep = car.dealer_reputation;
+                    const repBadgeClass =
+                      rep?.tier === 'strong'
+                        ? 'badge-green'
+                        : rep?.tier === 'poor'
+                        ? 'badge-red'
+                        : rep?.tier === 'mixed'
+                        ? 'badge-amber'
+                        : 'badge-neutral';
                     return (
                       <article
                         key={car.id}
@@ -749,6 +765,8 @@ export default function ShortlistView({
                           <span className="photo-pill left">
                             {car.source === 'Carvana'
                               ? 'Carvana · $0 Ship'
+                              : car.is_private_party || car.seller_type === 'private'
+                              ? `Private Party${car.distance_miles !== null ? ` · ${car.distance_miles} mi` : ''}`
                               : `${car.source === 'TrueCar Dealers' ? 'Dealer' : 'Local'}${
                                   car.distance_miles !== null ? ` · ${car.distance_miles} mi` : ''
                                 }`}
@@ -766,6 +784,20 @@ export default function ShortlistView({
                             <div className="showroom-sub">
                               <MapPin size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
                               <strong>{car.dealer_name}</strong> · {car.location}
+                              {rep?.google_reviews_url && (
+                                <>
+                                  {' · '}
+                                  <a
+                                    href={rep.google_reviews_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{ color: 'var(--accent)', fontWeight: 600 }}
+                                  >
+                                    Reviews ↗
+                                  </a>
+                                </>
+                              )}
                             </div>
                           </div>
 
@@ -773,6 +805,14 @@ export default function ShortlistView({
                             <span className={`badge ${scoreBadgeClass(car.deal_score)}`}>
                               {car.verdict}
                             </span>
+                            {rep?.badge && (
+                              <span className={`badge ${repBadgeClass}`} title={rep.note || ''}>
+                                {rep.badge}
+                              </span>
+                            )}
+                            {(car.is_no_haggle || /carvana|carmax/i.test(car.dealer_name || car.source || '')) && (
+                              <span className="badge badge-neutral">No-Haggle · 7-Day Return</span>
+                            )}
                             {car.owners === 1 && car.accidents === 0 && (
                               <span className="badge badge-green">1-Owner · 0 Accidents</span>
                             )}
@@ -800,7 +840,11 @@ export default function ShortlistView({
                               </strong>
                             </div>
                             <div className="metric-cell">
-                              <span>Est. OTD</span>
+                              <span>
+                                {car.is_no_haggle || /carvana|carmax/i.test(car.dealer_name || car.source || '')
+                                  ? 'Fixed OTD'
+                                  : 'Est. OTD'}
+                              </span>
                               <strong>{fmtMoney(car.estimated_otd)}</strong>
                             </div>
                           </div>

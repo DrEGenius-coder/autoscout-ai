@@ -303,5 +303,83 @@ test('Bumble 24h Reverse-Bid mode drafts email-only 24-hour invites and Beat-the
   assert.ok(beat.message.includes('$24,600 OTD'));
 });
 
+import { evaluateDealerReputation } from '../lib/valuation.js';
+import { extractCraigslistContactFromHtml } from '../lib/dealerHarvester.js';
+import { PRIVATE_PARTY_FRAUD_SHIELD } from '../lib/negotiation.js';
+
+test('Carvana no-haggle scoring sets target_otd == estimated_otd and penalizes non-negotiable markups', () => {
+  const carvana = analyzeListing({
+    year: 2022,
+    make: 'Mazda',
+    model: 'CX-50',
+    asking_price: 29500,
+    mileage: 28000,
+    dealer_name: 'Carvana',
+    source: 'Carvana',
+  });
+  const localDealer = analyzeListing({
+    year: 2022,
+    make: 'Mazda',
+    model: 'CX-50',
+    asking_price: 29500,
+    mileage: 28000,
+    dealer_name: 'Hennessy Mazda',
+    source: 'TrueCar Dealers',
+  });
+  assert.equal(carvana.is_no_haggle, true);
+  assert.equal(carvana.otd_breakdown.target_otd, carvana.otd_breakdown.estimated_otd);
+  assert.equal(carvana.otd_breakdown.potential_savings, 0);
+  assert.ok(localDealer.deal_score > carvana.deal_score);
+});
+
+test('Dealer reputation engine prefers top-rated OEM franchise dealers over poor-rated or BHPH lots', () => {
+  const strong = evaluateDealerReputation({
+    dealer_name: 'Jim Ellis Volkswagen of Kennesaw',
+    make: 'Volkswagen',
+    no_extra_dealer_fees: true,
+    dealer_rating: 4.8,
+    dealer_review_count: 1450,
+  });
+  const poor = evaluateDealerReputation({
+    dealer_name: 'EZ Credit Buy Here Pay Here Motors',
+    make: 'Volkswagen',
+    dealer_rating: 3.1,
+    dealer_review_count: 95,
+  });
+  assert.equal(strong.tier, 'strong');
+  assert.equal(poor.tier, 'poor');
+  assert.ok(strong.reputation_score > poor.reputation_score + 40);
+  assert.ok(strong.score_delta > 0);
+  assert.ok(poor.score_delta < 0);
+});
+
+test('Craigslist body extraction & Private-Party fraud shield detect title-jumping/deposit scams', () => {
+  const clHtml = `<section id="postingbody">2025 Toyota RAV4 XLE Call: 770-802-2663 VIN 2T3P1RFV1SW542032 Nissan of Cumming</section>`;
+  const cl = extractCraigslistContactFromHtml(clHtml);
+  assert.equal(cl.phone, '770-802-2663');
+  assert.equal(cl.vin, '2T3P1RFV1SW542032');
+  assert.equal(cl.extracted_dealer_name, 'Nissan of Cumming');
+
+  const scamRes = analyzeListing({
+    year: 2021,
+    make: 'Toyota',
+    model: 'RAV4',
+    asking_price: 21000,
+    mileage: 42000,
+    seller_type: 'private',
+    listing_text: 'Selling for my cousin, bill of sale only, send Zelle deposit to hold.',
+  });
+  assert.equal(scamRes.is_private_party, true);
+  assert.ok(scamRes.red_flags.filter((f) => f.severity === 'critical').length >= 2);
+  assert.ok(PRIVATE_PARTY_FRAUD_SHIELD.length >= 6);
+
+  const privPlan = buildNegotiationPlan({
+    vehicle: { id: 'p1', year: 2021, make: 'Toyota', model: 'RAV4', asking_price: 22500, mileage: 45000, seller_type: 'private', dealer_name: 'Private Seller (Atlanta, GA)' },
+  });
+  assert.ok(/clean title physically in hand/i.test(privPlan.opening_message));
+  assert.ok(/Pre-Purchase Inspection/i.test(privPlan.opening_message));
+});
+
+
 
 

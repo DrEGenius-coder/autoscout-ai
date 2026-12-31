@@ -206,7 +206,7 @@ export async function fetchNewDealerReplies({
   const dealerEmail = String(dealerEmailOverride || negotiation.dealer_email || '').trim().toLowerCase();
   let targetThreadId = ctx.threadId;
 
-  // If no Gmail threadId recorded yet, search Gmail by dealer email so even externally started threads sync!
+  // If no Gmail threadId recorded yet, search Gmail by dealer email OR webform/Craigslist reply match!
   if (!targetThreadId && dealerEmail) {
     const q = `from:${dealerEmail}`;
     const listRes = await fetchWorkspaceApi(
@@ -217,6 +217,35 @@ export async function fetchNewDealerReplies({
     const firstMsg = listRes?.messages?.[0];
     if (firstMsg?.threadId) {
       targetThreadId = firstMsg.threadId;
+    }
+  } else if (!targetThreadId) {
+    const webformEntry = (negotiation?.outreach_log || []).find((e) => e?.channel === 'webform');
+    if (webformEntry) {
+      const modelWords = String(negotiation?.vehicle_label || '')
+        .split(/\s+/)
+        .slice(0, 3)
+        .join(' ')
+        .replace(/"/g, '')
+        .trim();
+      const dealerCore = String(negotiation?.dealer_name || '')
+        .replace(/\(.*?\)/g, '')
+        .replace(/"/g, '')
+        .trim();
+      const isCl = webformEntry.action === 'submitted_craigslist';
+      const q = isCl
+        ? `from:craigslist.org "${modelWords}" newer_than:7d -in:sent`
+        : `"${dealerCore}" "${modelWords}" newer_than:7d -in:sent`;
+      if (modelWords) {
+        const listRes = await fetchWorkspaceApi(
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=3`,
+          {},
+          { interactive }
+        );
+        const firstMsg = listRes?.messages?.[0];
+        if (firstMsg?.threadId) {
+          targetThreadId = firstMsg.threadId;
+        }
+      }
     }
   }
 
