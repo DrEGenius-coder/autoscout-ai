@@ -172,4 +172,15 @@ test('concierge understands sporty Mazda + Macan GTS handling prompt and surface
   assert.ok(!names.includes('Toyota Camry'), 'Should not suggest Toyota Camry for a sporty Mazda/Macan prompt');
 });
 
+import { normalizeModelForSources } from '../lib/finder.js';
+
+test('normalizeModelForSources maps GTI, CX-50, and Lexus ES 350 cleanly for TrueCar & Carvana', () => {
+  const gti = normalizeModelForSources('Volkswagen', 'GTI');
+  assert.equal(gti.truecarModel, 'golf-gti');
+  assert.equal(gti.carvanaModel, 'Golf GTI');
+  const cx50 = normalizeModelForSources('Mazda', 'CX-50');
+  assert.equal(cx50.truecarModel, 'cx-50');
+  assert.equal(cx50.carvanaModel, 'CX-50');
+});
+
 

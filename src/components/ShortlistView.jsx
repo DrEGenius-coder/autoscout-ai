@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   ShieldAlert,
@@ -19,6 +19,9 @@ import {
   Car,
   SlidersHorizontal,
   BookOpen,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { api, fmtMoney } from '../services/api';
 import { getModelGuide } from '../../lib/catalog';
@@ -26,10 +29,10 @@ import { getModelGuide } from '../../lib/catalog';
 const EMPTY_FORM = {
   vin: '',
   year: 2022,
-  make: 'Toyota',
-  model: 'Camry',
-  trim: 'Hybrid SE',
-  asking_price: 24900,
+  make: 'Mazda',
+  model: 'CX-30',
+  trim: '2.5 Turbo',
+  asking_price: 25900,
   mileage: 32000,
   title_status: 'clean',
   accidents: 0,
@@ -40,7 +43,7 @@ const EMPTY_FORM = {
   dealer_phone: '',
   days_on_lot: 28,
   doc_fee: 499,
-  addons_fee: 695,
+  addons_fee: 0,
   listing_url: '',
   listing_text: '',
 };
@@ -56,7 +59,6 @@ export default function ShortlistView({
   consideredModels,
   comparison,
   profile,
-  runtimeConfig,
   autoFindSignal,
   onSaveProfile,
   onAddVehicle,
@@ -69,21 +71,21 @@ export default function ShortlistView({
   onOpenModelGuide,
   onOpenNegotiation,
   onOpenConcierge,
-  onOpenSettings,
 }) {
-  // Clean 2-mode sub-view: 'search' (Live Finder) vs 'shortlist' (My Saved Shortlist)
   const [subView, setSubView] = useState('search');
 
-  // Live Finder state (default 35 mi radius — strictly enforced on server)
+  // Search filters ($0 live search across TrueCar Dealers + Carvana + Craigslist Local)
   const [searchLocation, setSearchLocation] = useState(profile.location || '');
-  const [searchBudget, setSearchBudget] = useState(profile.budget_max || 28000);
-  const [searchMileage, setSearchMileage] = useState(profile.max_mileage || 75000);
+  const [searchBudget, setSearchBudget] = useState(profile.budget_max || 32000);
+  const [searchMileage, setSearchMileage] = useState(profile.max_mileage || 65000);
   const [searchRadius, setSearchRadius] = useState(35);
+  const [filtersOpen, setFiltersOpen] = useState(true);
   const [finding, setFinding] = useState(false);
   const [finderResults, setFinderResults] = useState(null);
   const [quickModel, setQuickModel] = useState('');
 
-  // Results board filter, sort & multi-selection
+  // In-app results filter, source filter, sort & multi-selection
+  const [filterSource, setFilterSource] = useState('all');
   const [filterModel, setFilterModel] = useState('all');
   const [sortBy, setSortBy] = useState('score');
   const [selectedIds, setSelectedIds] = useState([]);
@@ -91,7 +93,7 @@ export default function ShortlistView({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
 
-  // Secondary tools drawer (collapsed by default inside Shortlist)
+  // Import URL / Manual / VIN drawer (tucked cleanly inside Shortlist)
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolTab, setToolTab] = useState('url');
   const [form, setForm] = useState(EMPTY_FORM);
@@ -105,8 +107,8 @@ export default function ShortlistView({
   const [checkingNhtsa, setCheckingNhtsa] = useState(false);
   const [checkingId, setCheckingId] = useState(null);
   const [error, setError] = useState('');
+  const didAutoSearchRef = useRef(false);
 
-  // Sync profile into inputs when saved profile loads
   useEffect(() => {
     if (profile.location && !searchLocation) setSearchLocation(profile.location);
     if (profile.budget_max) setSearchBudget(profile.budget_max);
@@ -118,7 +120,7 @@ export default function ShortlistView({
       if (!consideredModels.length) return;
       const locInput = String(locOverride ?? searchLocation).trim();
       if (!locInput) {
-        setError('Enter your 5-digit ZIP code or City, ST (e.g., 30306) so we search near you.');
+        setError('Enter your 5-digit ZIP code (e.g., 30306) to search nearby dealers.');
         return;
       }
       setSubView('search');
@@ -127,6 +129,7 @@ export default function ShortlistView({
       setBanner(null);
       setSelectedIds([]);
       setFilterModel('all');
+      setFilterSource('all');
       try {
         const res = await api.findListings({
           models: consideredModels,
@@ -135,10 +138,9 @@ export default function ShortlistView({
           location: locInput,
           radius: Number(searchRadius),
           tax_rate: profile.tax_rate ?? 0.075,
-          gemini_api_key: runtimeConfig?.geminiApiKey || '',
-          gemini_model: runtimeConfig?.geminiModel || 'gemini-2.5-flash',
         });
         setFinderResults(res);
+        setFiltersOpen(false);
         if (res.resolved_location?.label) {
           setSearchLocation(res.resolved_location.label);
           onSaveProfile?.({
@@ -153,43 +155,34 @@ export default function ShortlistView({
         setFinding(false);
       }
     },
-    [
-      consideredModels,
-      searchLocation,
-      searchBudget,
-      searchMileage,
-      searchRadius,
-      profile.tax_rate,
-      runtimeConfig?.geminiApiKey,
-      runtimeConfig?.geminiModel,
-      onSaveProfile,
-    ]
+    [consideredModels, searchLocation, searchBudget, searchMileage, searchRadius, profile.tax_rate, onSaveProfile]
   );
 
-  // Auto-run search when navigated from 1. Models -> "Find Suitable Cars for Sale"
+  // Automatically load live local cars on arrival when user already has models + ZIP saved!
   useEffect(() => {
-    if (autoFindSignal > 0) {
-      setSubView('search');
-      if (consideredModels.length > 0 && (searchLocation || profile.location)) {
-        runLiveFinder(searchLocation || profile.location);
-      }
+    const loc = searchLocation || profile.location;
+    if (consideredModels.length > 0 && loc && (!didAutoSearchRef.current || autoFindSignal > 0)) {
+      didAutoSearchRef.current = true;
+      runLiveFinder(loc);
     }
-  }, [autoFindSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [autoFindSignal, consideredModels.length, profile.location]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const displayedListings = useMemo(() => {
-    const raw = finderResults?.listings || [];
-    const filtered =
-      filterModel === 'all'
-        ? raw
-        : raw.filter((l) => `${l.make} ${l.model}`.toLowerCase() === filterModel.toLowerCase());
-    const sorted = [...filtered];
+    let list = finderResults?.listings || [];
+    if (filterSource !== 'all') {
+      list = list.filter((l) => l.source === filterSource);
+    }
+    if (filterModel !== 'all') {
+      list = list.filter((l) => `${l.make} ${l.model}`.toLowerCase() === filterModel.toLowerCase());
+    }
+    const sorted = [...list];
     if (sortBy === 'price') sorted.sort((a, b) => (a.asking_price || 9e9) - (b.asking_price || 9e9));
     else if (sortBy === 'mileage') sorted.sort((a, b) => (a.mileage || 9e9) - (b.mileage || 9e9));
     else if (sortBy === 'distance')
       sorted.sort((a, b) => (a.distance_miles ?? 9999) - (b.distance_miles ?? 9999));
     else sorted.sort((a, b) => (b.deal_score || 0) - (a.deal_score || 0));
     return sorted;
-  }, [finderResults, filterModel, sortBy]);
+  }, [finderResults, filterSource, filterModel, sortBy]);
 
   function toggleSelect(id) {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -207,7 +200,7 @@ export default function ShortlistView({
         setSubView('shortlist');
         setBanner({
           type: 'success',
-          text: `Added ${chosen.length} car${chosen.length === 1 ? '' : 's'} to your Shortlist.`,
+          text: `Saved ${chosen.length} car${chosen.length === 1 ? '' : 's'} to your Shortlist.`,
         });
       }
     } catch (err) {
@@ -223,7 +216,7 @@ export default function ShortlistView({
     try {
       await onClearShortlist?.();
       setConfirmClearAll(false);
-      setBanner({ type: 'success', text: 'Cleared all cars from your Shortlist.' });
+      setBanner({ type: 'success', text: 'Cleared all saved cars from your Shortlist.' });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -278,7 +271,7 @@ export default function ShortlistView({
         setToolTab('manual');
         setBanner({
           type: 'success',
-          text: `Extracted listing from ${res.source_site}. Review fields below and click Score & Save.`,
+          text: `Extracted listing from ${res.source_site}. Confirm fields and save below.`,
         });
       }
     } catch (err) {
@@ -320,7 +313,7 @@ export default function ShortlistView({
         setPasteText('');
         setBanner({
           type: 'success',
-          text: 'Extracted listing details from pasted text. Confirm and save below.',
+          text: 'Extracted listing details. Confirm and save below.',
         });
       }
     } catch (err) {
@@ -395,15 +388,20 @@ export default function ShortlistView({
   }
 
   const resolvedLocLabel = finderResults?.resolved_location?.label || searchLocation;
+  const sourceEntries = Object.entries(finderResults?.source_counts || {});
 
   return (
-    <section>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Find Cars &amp; Shortlist</h1>
+    <section style={{ paddingBottom: selectedIds.length > 0 ? 84 : 0 }}>
+      {/* Clean Step 2 Header */}
+      <div className="step-action-bar">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="step-kicker">Step 2 of 3 · Real Local Inventory</div>
+          <h1 className="page-title" style={{ marginBottom: 2 }}>
+            Find &amp; Pick Cars to Negotiate
+          </h1>
           <p className="page-subtitle">
-            Search live local cars near your ZIP, inspect trim guides &amp; safety awards, then
-            select cars to kick off negotiation.
+            Live local franchise dealers, Carvana ($0 delivery), and local listings — searched
+            directly inside the app at $0 API cost.
           </p>
         </div>
 
@@ -416,7 +414,8 @@ export default function ShortlistView({
             className={`seg-btn ${subView === 'search' ? 'active' : ''}`}
             onClick={() => setSubView('search')}
           >
-            <Search size={14} /> Live Search
+            <Search size={14} /> Live Cars
+            {finderResults?.total_live_hits > 0 ? ` (${finderResults.total_live_hits})` : ''}
           </button>
           <button
             id="subview-shortlist"
@@ -426,7 +425,7 @@ export default function ShortlistView({
             className={`seg-btn ${subView === 'shortlist' ? 'active' : ''}`}
             onClick={() => setSubView('shortlist')}
           >
-            <Bookmark size={14} /> My Shortlist ({vehicles.length})
+            <Bookmark size={14} /> Shortlist ({vehicles.length})
           </button>
         </div>
       </div>
@@ -446,163 +445,209 @@ export default function ShortlistView({
         </div>
       )}
 
-      {/* ==================== MODE 1: LIVE LOCAL SEARCH ==================== */}
+      {/* ==================== MODE 1: LIVE MULTI-SOURCE IN-APP SEARCH ==================== */}
       {subView === 'search' && (
-        <div className="panel">
-          <div className="panel-header">
-            <h2 className="panel-title">
-              <Search size={16} /> Search Local Inventory ({consideredModels.length} models)
-            </h2>
-            {finderResults?.resolved_location?.label && (
-              <span className="badge badge-green">
-                <MapPin size={12} /> {finderResults.resolved_location.label} · ≤{' '}
-                {finderResults.search_criteria?.radius || searchRadius} mi
-              </span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Compact Collapsible Search Summary & Filters */}
+          <div className="panel">
+            <div className="panel-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="panel-title">
+                  <MapPin size={15} />
+                  {resolvedLocLabel || 'Enter ZIP to Search'}
+                </span>
+                <span className="badge badge-neutral mono">≤ {fmtMoney(searchBudget)}</span>
+                <span className="badge badge-neutral mono">≤ {searchRadius} mi</span>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                {finderResults && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={finding}
+                    onClick={() => runLiveFinder()}
+                  >
+                    <RefreshCw size={13} /> {finding ? 'Refreshing…' : 'Refresh'}
+                  </button>
+                )}
+                <button
+                  id="btn-toggle-search-filters"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                >
+                  <SlidersHorizontal size={13} /> Filters{' '}
+                  {filtersOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              </div>
+            </div>
+
+            {(filtersOpen || !finderResults) && (
+              <div className="panel-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, alignItems: 'center' }}>
+                  {consideredModels.map((m) => (
+                    <span key={m.id} className="considered-chip">
+                      <strong>
+                        {m.make} {m.model}
+                      </strong>
+                      <button
+                        type="button"
+                        title="Trims, Safety & Reviews"
+                        onClick={() => onOpenModelGuide?.(m.make, m.model, m.preferred_trim || '')}
+                      >
+                        <BookOpen size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${m.make} ${m.model}`}
+                        onClick={() => onRemoveConsideredModel(m.id)}
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
+                  ))}
+                  <form onSubmit={handleQuickAddConsidered} className="inline-add-form">
+                    <input
+                      id="finder-add-model"
+                      className="input"
+                      placeholder="+ Add model"
+                      value={quickModel}
+                      onChange={(e) => setQuickModel(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-secondary btn-sm"
+                      disabled={!quickModel.trim()}
+                    >
+                      Add
+                    </button>
+                  </form>
+                </div>
+
+                {consideredModels.length === 0 ? (
+                  <div className="inline-note" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span>Pick at least one model in Step 1 first.</span>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={onOpenConcierge}>
+                      Go to 1. Models
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    className="finder-search-bar"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      runLiveFinder();
+                    }}
+                  >
+                    <div className="field">
+                      <label htmlFor="find-loc">ZIP Code</label>
+                      <input
+                        id="find-loc"
+                        className="input"
+                        placeholder="e.g. 30306"
+                        required
+                        value={searchLocation}
+                        onChange={(e) => setSearchLocation(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="find-budget">Max Price ($)</label>
+                      <input
+                        id="find-budget"
+                        type="number"
+                        step={500}
+                        className="input mono"
+                        value={searchBudget}
+                        onChange={(e) => setSearchBudget(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="find-miles">Max Mileage</label>
+                      <input
+                        id="find-miles"
+                        type="number"
+                        step={5000}
+                        className="input mono"
+                        value={searchMileage}
+                        onChange={(e) => setSearchMileage(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="find-radius">Distance</label>
+                      <select
+                        id="find-radius"
+                        className="select mono"
+                        value={searchRadius}
+                        onChange={(e) => setSearchRadius(Number(e.target.value))}
+                      >
+                        <option value={15}>Within 15 mi</option>
+                        <option value={25}>Within 25 mi</option>
+                        <option value={35}>Within 35 mi</option>
+                        <option value={50}>Within 50 mi</option>
+                        <option value={75}>Within 75 mi</option>
+                      </select>
+                    </div>
+                    <button
+                      id="btn-run-finder"
+                      type="submit"
+                      className="btn btn-primary finder-submit-btn"
+                      disabled={finding}
+                    >
+                      <Search size={15} />
+                      {finding ? 'Searching…' : 'Search Live Cars'}
+                    </button>
+                  </form>
+                )}
+              </div>
             )}
           </div>
 
-          <div className="panel-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* Model chips + inline quick-add */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              {consideredModels.map((m) => (
-                <span key={m.id} className="considered-chip">
-                  <strong>
-                    {m.make} {m.model}
-                  </strong>
-                  <button
-                    type="button"
-                    title={`Trim levels, safety awards & reviews for ${m.make} ${m.model}`}
-                    aria-label={`Buyer guide for ${m.make} ${m.model}`}
-                    onClick={() => onOpenModelGuide?.(m.make, m.model, m.preferred_trim || '')}
-                  >
-                    <BookOpen size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${m.make} ${m.model}`}
-                    onClick={() => onRemoveConsideredModel(m.id)}
-                  >
-                    <X size={13} />
-                  </button>
-                </span>
-              ))}
-
-              <form onSubmit={handleQuickAddConsidered} className="inline-add-form">
-                <input
-                  id="finder-add-model"
-                  className="input"
-                  placeholder="+ Add model (e.g., Honda CR-V)"
-                  value={quickModel}
-                  onChange={(e) => setQuickModel(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="btn btn-secondary btn-sm"
-                  disabled={!quickModel.trim()}
-                >
-                  Add
-                </button>
-              </form>
+          {finding && !finderResults && (
+            <div className="panel panel-pad" style={{ textAlign: 'center', padding: 36 }}>
+              <p style={{ margin: 0, color: 'var(--ink-secondary)', fontWeight: 600 }}>
+                Searching TrueCar local dealers, Carvana ($0 delivery), and Craigslist near{' '}
+                {searchLocation}…
+              </p>
             </div>
+          )}
 
-            {consideredModels.length === 0 ? (
-              <div
-                className="inline-note"
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span>
-                  Add car models above—or pick models in <strong>1. Models</strong>—then enter your
-                  ZIP code to search local cars for sale.
-                </span>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenConcierge}>
-                  Go to 1. Models
-                </button>
-              </div>
-            ) : (
-              <form
-                className="finder-search-bar"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  runLiveFinder();
-                }}
-              >
-                <div className="field">
-                  <label htmlFor="find-loc">ZIP Code or City, ST</label>
-                  <input
-                    id="find-loc"
-                    className="input"
-                    placeholder="e.g., 30306"
-                    required
-                    value={searchLocation}
-                    onChange={(e) => setSearchLocation(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="find-budget">Max Price ($)</label>
-                  <input
-                    id="find-budget"
-                    type="number"
-                    step={500}
-                    className="input mono"
-                    value={searchBudget}
-                    onChange={(e) => setSearchBudget(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="find-miles">Max Mileage</label>
-                  <input
-                    id="find-miles"
-                    type="number"
-                    step={5000}
-                    className="input mono"
-                    value={searchMileage}
-                    onChange={(e) => setSearchMileage(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="find-radius">Max Distance</label>
-                  <select
-                    id="find-radius"
-                    className="select mono"
-                    value={searchRadius}
-                    onChange={(e) => setSearchRadius(Number(e.target.value))}
-                  >
-                    <option value={15}>Within 15 mi</option>
-                    <option value={25}>Within 25 mi</option>
-                    <option value={35}>Within 35 mi</option>
-                    <option value={50}>Within 50 mi</option>
-                    <option value={75}>Within 75 mi</option>
-                  </select>
-                </div>
-                <button
-                  id="btn-run-finder"
-                  type="submit"
-                  className="btn btn-primary finder-submit-btn"
-                  disabled={finding}
-                >
-                  <Search size={15} />
-                  {finding ? 'Searching…' : 'Search Cars'}
-                </button>
-              </form>
-            )}
+          {/* Live Multi-Source Results Board */}
+          {finderResults && (
+            <>
+              <div className="showroom-toolbar">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0, flex: 1 }}>
+                  {/* Source Filter Pills */}
+                  {sourceEntries.length > 0 && (
+                    <div className="pill-toggle-row">
+                      <button
+                        type="button"
+                        className={`pill-toggle ${filterSource === 'all' ? 'selected' : ''}`}
+                        onClick={() => setFilterSource('all')}
+                      >
+                        All Sources ({finderResults.listings?.length || 0})
+                      </button>
+                      {sourceEntries.map(([src, cnt]) => (
+                        <button
+                          key={src}
+                          type="button"
+                          className={`pill-toggle ${filterSource === src ? 'selected' : ''}`}
+                          onClick={() => setFilterSource(src)}
+                        >
+                          {src} ({cnt})
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
-            {/* ---------------- Unified Selectable Showroom Results Board ---------------- */}
-            {finderResults && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div className="showroom-toolbar">
+                  {/* Model Filter Pills */}
                   <div className="pill-toggle-row">
                     <button
                       type="button"
                       className={`pill-toggle ${filterModel === 'all' ? 'selected' : ''}`}
                       onClick={() => setFilterModel('all')}
                     >
-                      All ({finderResults.listings?.length || 0})
+                      All Models
                     </button>
                     {(finderResults.groups || []).map((g) => {
                       const key = `${g.make} ${g.model}`;
@@ -618,269 +663,164 @@ export default function ShortlistView({
                       );
                     })}
                   </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <SlidersHorizontal size={14} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
-                    <select
-                      id="finder-sort"
-                      className="select responsive-select"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value)}
-                    >
-                      <option value="score">Sort: Best Deal Score</option>
-                      <option value="distance">Sort: Closest Distance</option>
-                      <option value="price">Sort: Lowest Price</option>
-                      <option value="mileage">Sort: Lowest Mileage</option>
-                    </select>
-                  </div>
                 </div>
 
-                {selectedIds.length > 0 && (
-                  <div className="selection-action-bar">
-                    <div>
-                      <strong>
-                        {selectedIds.length} car{selectedIds.length === 1 ? '' : 's'} selected
-                      </strong>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ background: 'rgba(255,255,255,0.16)', color: '#fff' }}
-                        disabled={kickingOff}
-                        onClick={() => setSelectedIds([])}
-                      >
-                        Clear
-                      </button>
-                      <button
-                        id="btn-add-selected-shortlist"
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={kickingOff}
-                        onClick={() => handleKickOffNegotiation(false)}
-                      >
-                        <Plus size={14} /> Save to Shortlist
-                      </button>
-                      <button
-                        id="btn-shortlist-and-negotiate"
-                        type="button"
-                        className="btn btn-sm"
-                        style={{ background: '#ffffff', color: 'var(--accent)', fontWeight: 700 }}
-                        disabled={kickingOff}
-                        onClick={() => handleKickOffNegotiation(true)}
-                      >
-                        <Zap size={14} />
-                        {kickingOff
-                          ? 'Launching…'
-                          : `Negotiate Selected (${selectedIds.length})`}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {!finderResults.gemini_search_enabled && (
-                  <div
-                    className="inline-note"
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 10,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span>
-                      Showing live listings strictly within{' '}
-                      <strong>{finderResults.search_criteria?.radius || searchRadius} miles</strong>{' '}
-                      of <strong>{resolvedLocLabel}</strong>. Add a Gemini key in{' '}
-                      <strong>AI &amp; Outreach</strong> to also search Cars.com, Autotrader &amp;
-                      CarGurus live.
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={onOpenSettings}
-                    >
-                      Expand Sources
-                    </button>
-                  </div>
-                )}
-
-                {displayedListings.length === 0 ? (
-                  <div className="inline-note" style={{ textAlign: 'center', padding: 24 }}>
-                    No live listings matched within {searchRadius} miles of{' '}
-                    <strong>{resolvedLocLabel}</strong>. Try widening distance to 50 mi, increasing
-                    Max Price/Mileage, or adding a Gemini key for wider dealer coverage.
-                  </div>
-                ) : (
-                  <div className="showroom-grid">
-                    {displayedListings.map((car) => {
-                      const isSelected = selectedIds.includes(car.id);
-                      const guide = getModelGuide(car.make, car.model);
-                      const safetyLabel = car.safety_award || (guide.found ? guide.safety_awards?.iihs : '');
-                      return (
-                        <article
-                          key={car.id}
-                          className={`showroom-card ${isSelected ? 'selected' : ''}`}
-                          onClick={() => toggleSelect(car.id)}
-                        >
-                          <div className="showroom-photo-wrap">
-                            {car.image_url ? (
-                              <img
-                                src={car.image_url}
-                                alt={car.title}
-                                className="showroom-photo"
-                                loading="lazy"
-                              />
-                            ) : (
-                              <div className="showroom-photo-fallback">
-                                <Car size={32} />
-                              </div>
-                            )}
-                            <span className="photo-pill left">
-                              {car.distance_miles !== null ? `${car.distance_miles} mi away` : car.source}
-                            </span>
-                            <span className={`photo-pill right ${scoreBadgeClass(car.deal_score)}`}>
-                              Score {car.deal_score}
-                            </span>
-                          </div>
-
-                          <div className="showroom-body">
-                            <div>
-                              <h3 className="showroom-title">
-                                {car.year} {car.make} {car.model} {car.trim}
-                              </h3>
-                              <div className="showroom-sub">
-                                <MapPin size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
-                                {car.location}
-                                {car.dealer_name && !car.dealer_name.startsWith('Local Listing')
-                                  ? ` · ${car.dealer_name}`
-                                  : ''}
-                              </div>
-                            </div>
-
-                            {safetyLabel && (
-                              <div className="safety-mini-line">
-                                <ShieldCheck size={12} style={{ flexShrink: 0 }} />
-                                <span>{safetyLabel}</span>
-                              </div>
-                            )}
-
-                            <div className="metric-strip">
-                              <div className="metric-cell">
-                                <span>Asking</span>
-                                <strong>{fmtMoney(car.asking_price)}</strong>
-                              </div>
-                              <div className="metric-cell">
-                                <span>Mileage</span>
-                                <strong>
-                                  {car.mileage ? `${Number(car.mileage).toLocaleString()} mi` : 'See ad'}
-                                </strong>
-                              </div>
-                              <div className="metric-cell">
-                                <span>Est. OTD</span>
-                                <strong>{fmtMoney(car.estimated_otd)}</strong>
-                              </div>
-                            </div>
-
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                              <span className={`badge ${scoreBadgeClass(car.deal_score)}`}>
-                                {car.verdict}
-                              </span>
-                              <span className="badge badge-neutral mono">
-                                Target {fmtMoney(car.target_otd)}
-                              </span>
-                            </div>
-
-                            <div
-                              className="showroom-actions"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                id={`btn-select-car-${car.id}`}
-                                type="button"
-                                className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                                style={{ flex: 1 }}
-                                onClick={() => toggleSelect(car.id)}
-                              >
-                                {isSelected ? (
-                                  <>
-                                    <Check size={14} /> Selected
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus size={14} /> Select
-                                  </>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                title="Trim levels, safety awards & expert reviews"
-                                onClick={() => onOpenModelGuide?.(car.make, car.model, car.trim || '')}
-                              >
-                                <BookOpen size={13} /> Trims &amp; Reviews
-                              </button>
-                              {car.url && (
-                                <a
-                                  href={car.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="btn btn-ghost btn-sm"
-                                  title="Open original listing"
-                                >
-                                  <ExternalLink size={14} />
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {finderResults.groups?.length > 0 && (
-                  <details className="external-portals-details">
-                    <summary>
-                      More marketplaces for {resolvedLocLabel} (AutoTempest, Cars.com, CarGurus,
-                      Autotrader, CarMax, Carvana)
-                    </summary>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}>
-                      {finderResults.groups.map((g) => (
-                        <div
-                          key={g.model_id}
-                          style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
-                        >
-                          <strong style={{ minWidth: 120, fontSize: 13 }}>
-                            {g.make} {g.model}:
-                          </strong>
-                          {g.marketplace_links.map((ml, mi) => (
-                            <a
-                              key={mi}
-                              href={ml.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn-secondary btn-sm"
-                            >
-                              {ml.site} <ExternalLink size={12} />
-                            </a>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                )}
+                <select
+                  id="finder-sort"
+                  className="select responsive-select"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                >
+                  <option value="score">Sort: Best Deal Score</option>
+                  <option value="distance">Sort: Closest Distance</option>
+                  <option value="price">Sort: Lowest Price</option>
+                  <option value="mileage">Sort: Lowest Mileage</option>
+                </select>
               </div>
-            )}
-          </div>
+
+              {displayedListings.length === 0 ? (
+                <div className="panel panel-pad" style={{ textAlign: 'center', padding: 28 }}>
+                  No live listings matched those exact filters within {searchRadius} miles of{' '}
+                  <strong>{resolvedLocLabel}</strong>. Tap <strong>Filters</strong> above to raise
+                  Max Price or widen distance to 50 mi.
+                </div>
+              ) : (
+                <div className="showroom-grid">
+                  {displayedListings.map((car) => {
+                    const isSelected = selectedIds.includes(car.id);
+                    const guide = getModelGuide(car.make, car.model);
+                    const safetyLabel =
+                      car.safety_award || (guide.found ? guide.safety_awards?.iihs : '');
+                    return (
+                      <article
+                        key={car.id}
+                        className={`showroom-card ${isSelected ? 'selected' : ''}`}
+                        onClick={() => toggleSelect(car.id)}
+                      >
+                        <div className="showroom-photo-wrap">
+                          {car.image_url ? (
+                            <img
+                              src={car.image_url}
+                              alt={car.title}
+                              className="showroom-photo"
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="showroom-photo-fallback">
+                              <Car size={32} />
+                            </div>
+                          )}
+                          <span className="photo-pill left">
+                            {car.source === 'Carvana'
+                              ? 'Carvana · $0 Ship'
+                              : `${car.source === 'TrueCar Dealers' ? 'Dealer' : 'Local'}${
+                                  car.distance_miles !== null ? ` · ${car.distance_miles} mi` : ''
+                                }`}
+                          </span>
+                          <span className={`photo-pill right ${scoreBadgeClass(car.deal_score)}`}>
+                            Score {car.deal_score}
+                          </span>
+                        </div>
+
+                        <div className="showroom-body">
+                          <div>
+                            <h3 className="showroom-title">
+                              {car.year} {car.make} {car.model} {car.trim}
+                            </h3>
+                            <div className="showroom-sub">
+                              <MapPin size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                              <strong>{car.dealer_name}</strong> · {car.location}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                            <span className={`badge ${scoreBadgeClass(car.deal_score)}`}>
+                              {car.verdict}
+                            </span>
+                            {car.owners === 1 && car.accidents === 0 && (
+                              <span className="badge badge-green">1-Owner · 0 Accidents</span>
+                            )}
+                            {car.accidents > 0 && (
+                              <span className="badge badge-red">{car.accidents} Accident(s)</span>
+                            )}
+                          </div>
+
+                          {safetyLabel && (
+                            <div className="safety-mini-line">
+                              <ShieldCheck size={12} style={{ flexShrink: 0 }} />
+                              <span>{safetyLabel}</span>
+                            </div>
+                          )}
+
+                          <div className="metric-strip">
+                            <div className="metric-cell">
+                              <span>Asking</span>
+                              <strong>{fmtMoney(car.asking_price)}</strong>
+                            </div>
+                            <div className="metric-cell">
+                              <span>Mileage</span>
+                              <strong>
+                                {car.mileage ? `${Number(car.mileage).toLocaleString()} mi` : 'N/A'}
+                              </strong>
+                            </div>
+                            <div className="metric-cell">
+                              <span>Est. OTD</span>
+                              <strong>{fmtMoney(car.estimated_otd)}</strong>
+                            </div>
+                          </div>
+
+                          <div className="showroom-actions" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              id={`btn-select-car-${car.id}`}
+                              type="button"
+                              className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                              style={{ flex: 1 }}
+                              onClick={() => toggleSelect(car.id)}
+                            >
+                              {isSelected ? (
+                                <>
+                                  <Check size={14} /> Selected
+                                </>
+                              ) : (
+                                <>
+                                  <Plus size={14} /> Select to Negotiate
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              title="Trim levels, safety awards & expert reviews"
+                              onClick={() => onOpenModelGuide?.(car.make, car.model, car.trim || '')}
+                            >
+                              <BookOpen size={13} /> Trims
+                            </button>
+                            {car.url && (
+                              <a
+                                href={car.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn-ghost btn-sm"
+                                title="View original dealer listing"
+                              >
+                                <ExternalLink size={14} />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
-      {/* ==================== MODE 2: MY SHORTLIST & COMPARE ==================== */}
+      {/* ==================== MODE 2: SAVED SHORTLIST ==================== */}
       {subView === 'shortlist' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* Clean Shortlist Action Bar */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className="shortlist-action-bar">
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
@@ -889,7 +829,7 @@ export default function ShortlistView({
                 className="btn btn-secondary btn-sm"
                 onClick={() => setToolsOpen((v) => !v)}
               >
-                <Plus size={14} /> {toolsOpen ? 'Hide Import Tools' : 'Import URL / Manual / VIN'}
+                <Plus size={14} /> {toolsOpen ? 'Hide Import' : 'Import URL / VIN'}
               </button>
               <button
                 id="btn-go-negotiate-all"
@@ -907,7 +847,7 @@ export default function ShortlistView({
                 {confirmClearAll ? (
                   <>
                     <span style={{ fontSize: 12.5, color: 'var(--danger)', fontWeight: 600 }}>
-                      Remove all {vehicles.length} saved cars?
+                      Clear all {vehicles.length} cars?
                     </span>
                     <button
                       id="btn-confirm-clear-shortlist"
@@ -917,7 +857,7 @@ export default function ShortlistView({
                       disabled={clearingAll}
                       onClick={handleConfirmClearAll}
                     >
-                      {clearingAll ? 'Clearing…' : 'Yes, Clear All'}
+                      {clearingAll ? 'Clearing…' : 'Yes, Clear'}
                     </button>
                     <button
                       type="button"
@@ -941,7 +881,6 @@ export default function ShortlistView({
             )}
           </div>
 
-          {/* Collapsible Manual Add / URL Scrape / VIN Check Drawer */}
           {toolsOpen && (
             <div className="panel">
               <div className="panel-header">
@@ -960,7 +899,7 @@ export default function ShortlistView({
                     className={`seg-btn ${toolTab === 'manual' ? 'active' : ''}`}
                     onClick={() => setToolTab('manual')}
                   >
-                    <Plus size={14} /> Manual Entry
+                    <Plus size={14} /> Manual
                   </button>
                   <button
                     id="subtab-vin"
@@ -988,7 +927,7 @@ export default function ShortlistView({
                         id="scrape-url-input"
                         className="input"
                         type="url"
-                        placeholder="Paste listing URL (Craigslist, dealer site, Cars.com...)"
+                        placeholder="Paste any listing URL..."
                         value={scrapeUrl}
                         onChange={(e) => setScrapeUrl(e.target.value)}
                       />
@@ -1099,7 +1038,6 @@ export default function ShortlistView({
                         <input
                           id="f-dealer"
                           className="input"
-                          placeholder="e.g., Atlanta Toyota"
                           value={form.dealer_name}
                           onChange={(e) => setForm({ ...form, dealer_name: e.target.value })}
                         />
@@ -1110,7 +1048,6 @@ export default function ShortlistView({
                           id="f-dealer-email"
                           type="email"
                           className="input"
-                          placeholder="sales@dealer.com"
                           value={form.dealer_email}
                           onChange={(e) => setForm({ ...form, dealer_email: e.target.value })}
                         />
@@ -1120,7 +1057,6 @@ export default function ShortlistView({
                         <input
                           id="f-dealer-phone"
                           className="input mono"
-                          placeholder="+14045550199"
                           value={form.dealer_phone}
                           onChange={(e) => setForm({ ...form, dealer_phone: e.target.value })}
                         />
@@ -1146,7 +1082,7 @@ export default function ShortlistView({
                         />
                       </div>
                       <div className="field">
-                        <label htmlFor="f-title">Title Status</label>
+                        <label htmlFor="f-title">Title</label>
                         <select
                           id="f-title"
                           className="select"
@@ -1161,18 +1097,8 @@ export default function ShortlistView({
                       </div>
                     </div>
 
-                    <div className="field" style={{ marginBottom: 12 }}>
-                      <label htmlFor="f-notes">Listing Description / Fee Disclosures</label>
-                      <textarea
-                        id="f-notes"
-                        className="textarea"
-                        value={form.listing_text}
-                        onChange={(e) => setForm({ ...form, listing_text: e.target.value })}
-                      />
-                    </div>
-
                     <button id="btn-add-listing" type="submit" className="btn btn-primary" disabled={adding}>
-                      <Plus size={15} /> {adding ? 'Scoring & Saving…' : 'Score & Save to Shortlist'}
+                      <Plus size={15} /> {adding ? 'Scoring & Saving…' : 'Score & Save'}
                     </button>
                   </form>
                 )}
@@ -1228,23 +1154,22 @@ export default function ShortlistView({
           {vehicles.length === 0 ? (
             <div className="panel panel-pad" style={{ textAlign: 'center', padding: 32 }}>
               <h2 className="panel-title" style={{ justifyContent: 'center', marginBottom: 8 }}>
-                Your Shortlist is Empty
+                No Shortlisted Cars Yet
               </h2>
-              <p style={{ color: 'var(--ink-secondary)', margin: '0 auto 16px', maxWidth: 460 }}>
-                Switch to <strong>Live Search</strong> to find real local cars near your ZIP, or
-                import a listing URL to score and compare.
+              <p style={{ color: 'var(--ink-secondary)', margin: '0 auto 16px', maxWidth: 440 }}>
+                Select 2–3 cars in <strong>Live Cars</strong> to compare them side by side and
+                launch multi-dealer negotiations.
               </p>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => setSubView('search')}
               >
-                <Search size={15} /> Search Local Cars
+                <Search size={15} /> Browse Live Cars
               </button>
             </div>
           ) : (
             <>
-              {/* Shortlisted Vehicle Cards */}
               <div className="vehicle-grid">
                 {vehicles.map((v) => {
                   const recalls = v.nhtsa_data?.recalls?.count;
@@ -1361,7 +1286,6 @@ export default function ShortlistView({
                 })}
               </div>
 
-              {/* Side-by-Side Comparison Table (only when 2+ cars) */}
               {comparison && comparison.count >= 2 && (
                 <div className="panel">
                   <div className="panel-header">
@@ -1418,6 +1342,51 @@ export default function ShortlistView({
               )}
             </>
           )}
+        </div>
+      )}
+
+      {/* Sticky Bottom Selection Action Dock (Zero scrolling needed to launch negotiation!) */}
+      {subView === 'search' && selectedIds.length > 0 && (
+        <div className="sticky-selection-dock">
+          <div className="sticky-selection-inner">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <strong>
+                {selectedIds.length} car{selectedIds.length === 1 ? '' : 's'} selected
+              </strong>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ background: 'rgba(255,255,255,0.16)', color: '#fff' }}
+                disabled={kickingOff}
+                onClick={() => setSelectedIds([])}
+              >
+                Clear
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                id="btn-add-selected-shortlist"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={kickingOff}
+                onClick={() => handleKickOffNegotiation(false)}
+              >
+                Save Only
+              </button>
+              <button
+                id="btn-shortlist-and-negotiate"
+                type="button"
+                className="btn btn-sm"
+                style={{ background: '#ffffff', color: 'var(--accent)', fontWeight: 700 }}
+                disabled={kickingOff}
+                onClick={() => handleKickOffNegotiation(true)}
+              >
+                <Zap size={14} />
+                {kickingOff ? 'Launching…' : `Negotiate (${selectedIds.length})`}
+                {!kickingOff && <ArrowRight size={14} />}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

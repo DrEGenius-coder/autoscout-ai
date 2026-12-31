@@ -232,7 +232,7 @@ export default function App() {
     const newlySaved = [];
     for (const item of selectedListings) {
       let enriched = null;
-      if (item.url) {
+      if (item.url && !item.vin) {
         try {
           const scraped = await api.scrapeListing({
             url: item.url,
@@ -251,16 +251,16 @@ export default function App() {
         trim: enriched?.trim || item.trim || '',
         asking_price: Number(enriched?.asking_price || item.asking_price || 24000),
         mileage: Number(enriched?.mileage || item.mileage || 45000),
-        title_status: enriched?.title_status || 'clean',
-        accidents: enriched?.accidents ?? 0,
-        owners: 1,
+        title_status: enriched?.title_status || item.title_status || 'clean',
+        accidents: enriched?.accidents ?? item.accidents ?? 0,
+        owners: item.owners ?? 1,
         seller_type: item.seller_type || 'dealer',
         dealer_name: enriched?.dealer_name || item.dealer_name || item.source || 'Local Seller',
         dealer_email: enriched?.dealer_email || item.dealer_email || '',
         dealer_phone: enriched?.dealer_phone || item.dealer_phone || '',
         location: enriched?.location || item.location || profile.location || '',
-        days_on_lot: 21,
-        doc_fee: enriched?.doc_fee ?? 499,
+        days_on_lot: item.days_on_lot ?? 21,
+        doc_fee: enriched?.doc_fee ?? (item.source === 'Carvana' ? 0 : 499),
         addons_fee: enriched?.addons_fee ?? 0,
         listing_url: item.url || '',
         listing_text: enriched?.listing_text || item.snippet || item.title || '',
