@@ -1305,20 +1305,40 @@ export default function NegotiationArenaView({
                           }
                           onBlur={(e) => handleSaveEmailOnBlur(thread, e.target.value)}
                         />
-                        {!trimmedEmail && hMeta?.contact_url && latestAgent && (
-                          <a
-                            href={hMeta.contact_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn btn-ghost btn-sm"
-                            style={{ marginTop: 4, fontSize: 12, padding: '3px 8px' }}
-                            onClick={() => copyMessage(`form-${thread.id}`, latestAgent.content)}
-                          >
-                            <ExternalLink size={12} />
-                            {copiedKey === `form-${thread.id}`
-                              ? 'Copied! Opening Form…'
-                              : 'Copy Offer & Open Dealer Form'}
-                          </a>
+                        {!trimmedEmail && (hMeta?.suggested_email || hMeta?.contact_url) && (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                            {hMeta?.suggested_email && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                onClick={() => {
+                                  setDealerEmails((prev) => ({
+                                    ...prev,
+                                    [thread.id]: hMeta.suggested_email,
+                                  }));
+                                  handleSaveEmailOnBlur(thread, hMeta.suggested_email);
+                                }}
+                              >
+                                <Sparkles size={11} /> Use {hMeta.suggested_email}
+                              </button>
+                            )}
+                            {hMeta?.contact_url && latestAgent && (
+                              <a
+                                href={hMeta.contact_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn-ghost btn-sm"
+                                style={{ fontSize: 11.5, padding: '3px 8px' }}
+                                onClick={() => copyMessage(`form-${thread.id}`, latestAgent.content)}
+                              >
+                                <ExternalLink size={11} />
+                                {copiedKey === `form-${thread.id}`
+                                  ? 'Copied! Opening Form…'
+                                  : 'Copy & Open Form'}
+                              </a>
+                            )}
+                          </div>
                         )}
                       </div>
 
